@@ -1,6 +1,16 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * fh8632_hw.c - Fullhan FH8632V2 (OpenIPC fh8833v100) PTZ, GPIO, and snapshot backend
+ * fh8632_hw.c - Fullhan FH8632V2 (OpenIPC fh8833v100) dual-motor PTZ, GPIO, and snapshot backend
+ *
+ * Verified real-silicon Xiaoyi FH8632V2 (hw_ver[8]=='1') motor hardware:
+ *   - Pan  (/dev/stepper1, idx 1, 3680 half-steps): Fullhan hardware PWM (/dev/fh_pwm)
+ *     channels PWM1 (PAD22), PWM2 (PAD23), PWM4 (PAD28), PWM5 (PAD29), mask 0x36.
+ *     8 half-steps per electrical cycle (YI_STEPS_PER_T=8), period_ns >= 10,000,000 ns
+ *     (1250 us/half-step), 37.5% duty (3/8 period), quarter-period quadrature phases.
+ *   - Tilt (/dev/stepper0, idx 0, 1040 half-steps): 4-GPIO 8-phase half-step wave on
+ *     GPIO46 (PAD32), GPIO41 (PAD26), GPIO34 (PAD17), GPIO17 (PAD18) with phase sequence
+ *     {0x9, 0x1, 0x3, 0x2, 0x6, 0x4, 0xc, 0x8} (bit3=46..bit0=17), >= 1150 us/half-step,
+ *     coils de-energized to (0,0,0,0) immediately on stop or completion.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -15,6 +25,8 @@
 #include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,9 +48,18 @@
 #define FH_PWM_STOPCTRL_AFTERFINISH  0x00u
 #define FH_PWM_STOPCTRL_ATONCE       0x10u
 
-/* 4-phase quadrature stepper channels verified from FH8632V2 dmesg + pwmv2-fullhan.ko */
-static const int k_pwm_channels[4] = { 1, 2, 4, 5 };
-#define FH_PWM_STEPPER_MASK          ((1u << 1) | (1u << 2) | (1u << 4) | (1u << 5))
+/* Pan motor: 4-phase quadrature channels verified from FH8632V2 dmesg + pwmv2-fullhan.ko */
+static const int k_pan_pwm_channels[4] = { 1, 2, 4, 5 };
+#define FH_PWM_PAN_MASK              ((1u << 1) | (1u << 2) | (1u << 4) | (1u << 5))
+#define FH_PWM_STEPS_PER_CYCLE       8ULL /* YI_STEPS_PER_T = 8 half-steps per PWM pulse */
+
+/* Tilt motor: 4-coil GPIOs and 8-phase half-step sequence verified from gpio_wave.ko + dispatch */
+static const int k_tilt_gpios[4] = {
+    FH8632_GPIO_TILT_A, FH8632_GPIO_TILT_B, FH8632_GPIO_TILT_C, FH8632_GPIO_TILT_D
+};
+static const uint8_t k_tilt_phases[8] = {
+    0x9u, 0x1u, 0x3u, 0x2u, 0x6u, 0x4u, 0xcu, 0x8u
+};
 
 struct fh_pwm_config_uapi {
     unsigned int period_ns;
@@ -73,10 +94,14 @@ struct fh_pwm_chip_data_uapi {
 };
 _Static_assert(sizeof(struct fh_pwm_chip_data_uapi) == 72, "pwmv2-fullhan.h 72-byte ARM32 UAPI ABI");
 
-static int64_t monotonic_ms(void) {
+static int64_t monotonic_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+static int64_t monotonic_ms(void) {
+    return monotonic_ns() / 1000000LL;
 }
 
 /* ================================================================ Sysfs GPIO */
@@ -193,12 +218,18 @@ int fh8632_ircut_set(int night_mode) {
     return rc;
 }
 
-/* ================================================================ Stepper / PTZ */
+/* ================================================================ Dual-Motor PTZ */
 
-#define STEP_UNLIM_MIN (-2147483647L - 1L)
-#define STEP_UNLIM_MAX ( 2147483647L)
-#define STEP_US_MIN    500u
-#define STEP_US_MAX    20000u
+#define STEP_UNLIM_MIN       (-2147483647L - 1L)
+#define STEP_UNLIM_MAX       ( 2147483647L)
+#define STEP_US_MIN          500u
+#define STEP_US_MAX          20000u
+
+/* Hardware stall-prevention floors verified from stock pwmv2-fullhan.ko + dispatch */
+#define PAN_HW_STEP_US_MIN   1250u /* 8 * 1250 us = 10,000,000 ns (10 ms stock cycle) */
+#define PAN_HW_STEP_US_MAX   4000u /* 8 * 4000 us = 32,000,000 ns (fits 24-bit PWM CFG0) */
+#define TILT_HW_STEP_US_MIN  1150u /* stock dispatch 0x47e = 1150 us per half-step */
+#define TILT_HW_STEP_US_MAX  20000u
 
 struct stepper_axis {
     long pos;
@@ -206,24 +237,38 @@ struct stepper_axis {
     long max_lim;
     int  has_limits;
 
-    int  moving;       /* 1 if active on hardware or queued waiting for mux */
-    int  active_hw;    /* 1 if currently owning /dev/fh_pwm */
-    int  queued;       /* 1 if waiting for the other axis to release /dev/fh_pwm */
+    int  moving;       /* 1 if currently stepping */
+    int  active_hw;    /* 1 if driven by active PWM burst or Tilt worker */
 
     long start_pos;
     long target_pos;
-    long pending_steps;
     unsigned period_us;
     int64_t start_ms;
     int64_t end_ms;
 };
 
-/* index 0 = tilt (/dev/stepper0), index 1 = pan (/dev/stepper1) */
+/* index 0 = tilt (/dev/stepper0, 4-GPIO 8-phase), index 1 = pan (/dev/stepper1, PWM1/2/4/5) */
 static struct stepper_axis g_axes[2] = {
     { .min_lim = STEP_UNLIM_MIN, .max_lim = STEP_UNLIM_MAX },
     { .min_lim = STEP_UNLIM_MIN, .max_lim = STEP_UNLIM_MAX }
 };
 static int g_pwm_fd = -1;
+
+/* Tilt GPIO stepper worker state (only runs during active Tilt motion) */
+struct tilt_job {
+    uint64_t steps;
+    int      dir;      /* +1 (UP) or -1 (DOWN) */
+    unsigned step_us;
+};
+
+static pthread_mutex_t g_tilt_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t       g_tilt_thread;
+static int             g_tilt_thread_valid = 0;
+static int             g_tilt_atexit_reg   = 0;
+static int             g_tilt_cancel       = 0;
+static int             g_tilt_done         = 1;
+static unsigned int    g_tilt_phase        = 0;
+static struct tilt_job g_tilt_job;
 
 static int use_mock_hw(void) {
     const char *m = getenv("FH8632_HW_MOCK");
@@ -231,91 +276,17 @@ static int use_mock_hw(void) {
     return 0;
 }
 
-static int ensure_pwm_fd(void) {
-    if (use_mock_hw()) return -1;
-    if (g_pwm_fd >= 0) return g_pwm_fd;
-    g_pwm_fd = open(FH_PWM_DEV_PATH, O_RDWR | O_CLOEXEC);
-    return g_pwm_fd;
+static int tilt_use_gpio_worker(void) {
+    if (!use_mock_hw()) return 1;
+    const char *live = getenv("FH8632_TILT_GPIO_LIVE");
+    return (live && !strcmp(live, "1")) ? 1 : 0;
 }
 
-static void hw_pwm_stop(void) {
-    int fd = ensure_pwm_fd();
-    if (fd < 0) return;
-    uint32_t mask = 0;
-    (void)ioctl(fd, FH_IOCTL_ENABLE_MUL_PWM, &mask);
-    for (int i = 0; i < 4; i++) {
-        struct fh_pwm_chip_data_uapi d;
-        memset(&d, 0, sizeof d);
-        d.id = k_pwm_channels[i];
-        d.config.stop = FH_PWM_STOPCTRL_ATONCE | FH_PWM_STOPLVL_LOW;
-        (void)ioctl(fd, FH_IOCTL_DISABLE_PWM, &d);
-    }
-}
-
-static int ptz_mux_gpio(void) {
-    const char *e = getenv("FH8632_PTZ_MUX_GPIO");
-    if (e && e[0]) {
-        int g = atoi(e);
-        if (g >= 0 && g <= 127) return g;
-    }
-    return FH8632_GPIO_PTZ_MUX;
-}
-
-/* Program Fullhan 4-phase quadrature stepper burst on PWM 1,2,4,5 (non-blocking) */
-static void hw_pwm_start(int axis_idx, int64_t steps, unsigned period_us) {
-    int fd = ensure_pwm_fd();
-    if (fd < 0 || steps == 0) return;
-
-    /* Select H/V axis mux GPIO (pan=0, tilt=1) before energizing coils */
-    (void)fh8632_gpio_write(ptz_mux_gpio(), axis_idx == 0 ? 1 : 0);
-
-    int forward = steps > 0;
-    uint64_t abs_steps = (steps > 0) ? (uint64_t)steps : (uint64_t)(-steps);
-    uint64_t cycles64 = (abs_steps + 3ULL) / 4ULL;
-    if (cycles64 == 0) cycles64 = 1;
-    if (cycles64 > 0x00FFFFFFULL) cycles64 = 0x00FFFFFFULL;
-    unsigned int cycles = (unsigned int)cycles64;
-
-    /* Full 4-step electrical cycle period = 4 * step_period_us */
-    unsigned int period_ns = period_us * 4000u;
-    unsigned int duty_ns   = (period_ns / 8u) * 3u; /* 37.5% half-step/quadrature overlap */
-    unsigned int quarter   = period_ns / 4u;
-
-    for (int i = 0; i < 4; i++) {
-        struct fh_pwm_chip_data_uapi d;
-        memset(&d, 0, sizeof d);
-        d.id = k_pwm_channels[i];
-        d.config.period_ns = period_ns;
-        d.config.duty_ns   = duty_ns;
-        d.config.pulses    = cycles;
-        d.config.stop      = FH_PWM_STOPCTRL_AFTERFINISH | FH_PWM_STOPLVL_LOW;
-        d.config.phase_ns  = forward ? ((unsigned int)i * quarter)
-                                     : ((unsigned int)(3 - i) * quarter);
-        (void)ioctl(fd, FH_IOCTL_SET_PWM_DUTY_CYCLE, &d);
-    }
-
-    uint32_t mask = FH_PWM_STEPPER_MASK;
-    (void)ioctl(fd, FH_IOCTL_ENABLE_MUL_PWM, &mask);
-}
-
-static int hw_pwm_is_busy(void) {
-    int fd = ensure_pwm_fd();
-    if (fd < 0) return 0;
-    struct fh_pwm_chip_data_uapi d;
-    memset(&d, 0, sizeof d);
-    d.id = k_pwm_channels[0];
-    if (ioctl(fd, FH_IOCTL_GET_PWM_DUTY_CYCLE, &d) != 0) return 0;
-    return d.status.busy ? 1 : 0;
-}
-
-static int64_t calc_duration_ms(uint64_t abs_steps, unsigned period_us) {
+static int mock_speedup_div(void) {
     const char *scale = getenv("FH8632_MOCK_SPEEDUP");
-    int div = (scale && atoi(scale) > 1) ? atoi(scale) : 1;
-    if (abs_steps > 10000000ULL) abs_steps = 10000000ULL;
-    int64_t us = (int64_t)abs_steps * (int64_t)period_us;
-    int64_t ms = (us + 999LL) / 1000LL;
-    if (div > 1) ms /= div;
-    return ms < 1 ? 1 : ms;
+    if (!scale || !scale[0]) return 1;
+    int div = atoi(scale);
+    return (div > 1) ? div : 1;
 }
 
 static long clamp_to_limits(const struct stepper_axis *a, long long target) {
@@ -329,60 +300,400 @@ static long clamp_to_limits(const struct stepper_axis *a, long long target) {
     return (long)target;
 }
 
-static void start_axis_now(int idx, int64_t now) {
-    struct stepper_axis *a = &g_axes[idx];
-    long target = clamp_to_limits(a, (long long)a->pos + (long long)a->pending_steps);
-    int64_t delta = (int64_t)target - (int64_t)a->pos;
-    a->queued = 0;
-    a->pending_steps = 0;
-    if (delta == 0) {
-        a->moving = 0;
-        a->active_hw = 0;
-        return;
-    }
-    uint64_t abs_delta = (delta > 0) ? (uint64_t)delta : (uint64_t)(-delta);
-    a->start_pos  = a->pos;
-    a->target_pos = target;
-    a->start_ms   = now;
-    a->end_ms     = now + calc_duration_ms(abs_delta, a->period_us);
-    a->moving     = 1;
-    a->active_hw  = 1;
-    hw_pwm_start(idx, delta, a->period_us);
+static int64_t calc_duration_ms(uint64_t abs_steps, unsigned period_us) {
+    int div = mock_speedup_div();
+    if (abs_steps > 10000000ULL) abs_steps = 10000000ULL;
+    int64_t us = (int64_t)abs_steps * (int64_t)period_us;
+    int64_t ms = (us + 999LL) / 1000LL;
+    if (div > 1) ms /= div;
+    return ms < 1 ? 1 : ms;
 }
 
-static void stepper_poll(int64_t now) {
-    for (int i = 0; i < 2; i++) {
-        struct stepper_axis *a = &g_axes[i];
-        if (!a->active_hw) continue;
+/* ---------------- Pan hardware backend: Fullhan /dev/fh_pwm (PWM1, 2, 4, 5) ---------------- */
 
-        int64_t dur = a->end_ms - a->start_ms;
-        int64_t el  = now - a->start_ms;
-        if (el < 0) el = 0;
+static int ensure_pwm_fd(void) {
+    if (use_mock_hw()) return -1;
+    if (g_pwm_fd >= 0) return g_pwm_fd;
+    g_pwm_fd = open(FH_PWM_DEV_PATH, O_RDWR | O_CLOEXEC);
+    return g_pwm_fd;
+}
 
-        if (now >= a->end_ms) {
-            /* If real hardware is still finishing last cycle, wait briefly up to +150ms */
-            if (ensure_pwm_fd() >= 0 && hw_pwm_is_busy() && (now - a->end_ms) < 150) {
-                a->pos = a->target_pos;
-                continue;
-            }
-            hw_pwm_stop();
-            a->pos       = a->target_pos;
-            a->moving    = 0;
-            a->active_hw = 0;
-        } else if (dur > 0) {
-            int64_t delta = (int64_t)a->target_pos - (int64_t)a->start_pos;
-            int64_t cur = (int64_t)a->start_pos + (delta * el / dur);
-            a->pos = clamp_to_limits(a, (long long)cur);
+static void hw_pan_pwm_stop(void) {
+    int fd = ensure_pwm_fd();
+    if (fd < 0) return;
+    uint32_t mask = 0;
+    (void)ioctl(fd, FH_IOCTL_ENABLE_MUL_PWM, &mask);
+    for (int i = 0; i < 4; i++) {
+        struct fh_pwm_chip_data_uapi d;
+        memset(&d, 0, sizeof d);
+        d.id = k_pan_pwm_channels[i];
+        d.config.stop = FH_PWM_STOPCTRL_ATONCE | FH_PWM_STOPLVL_LOW;
+        (void)ioctl(fd, FH_IOCTL_DISABLE_PWM, &d);
+    }
+}
+
+/*
+ * Program Fullhan 4-phase quadrature stepper burst on PWM 1, 2, 4, 5 (Pan / Horizontal).
+ * Returns actual hardware burst duration in ms (>0) if programmed, or 0 in mock/no-device mode.
+ */
+static int64_t hw_pan_pwm_start(int64_t steps, unsigned period_us) {
+    int fd = ensure_pwm_fd();
+    if (fd < 0 || steps == 0) return 0;
+
+    /* Always clear GLOBAL_CTRL2 first so ENABLE_MUL_PWM(0x36) creates a clean 0->1 trigger */
+    hw_pan_pwm_stop();
+
+    unsigned eff_us = period_us;
+    if (eff_us < PAN_HW_STEP_US_MIN) eff_us = PAN_HW_STEP_US_MIN;
+    if (eff_us > PAN_HW_STEP_US_MAX) eff_us = PAN_HW_STEP_US_MAX;
+
+    int forward = steps > 0;
+    uint64_t abs_steps = forward ? (uint64_t)steps : (uint64_t)(-steps);
+    uint64_t cycles64 = (abs_steps + (FH_PWM_STEPS_PER_CYCLE - 1ULL)) / FH_PWM_STEPS_PER_CYCLE;
+    if (cycles64 == 0) cycles64 = 1;
+    if (cycles64 > 0x00FFFFFFULL) cycles64 = 0x00FFFFFFULL;
+    unsigned int cycles = (unsigned int)cycles64;
+
+    /* 1 electrical PWM cycle = 8 half-steps (exact stock YI_STEPS_PER_T=8, 10 ms @ 1250 us) */
+    unsigned int period_ns = eff_us * 8000u;
+    unsigned int duty_ns   = (period_ns / 8u) * 3u; /* 37.5% half-step quadrature overlap */
+    unsigned int quarter   = period_ns / 4u;
+
+    /* Match stock dmesg phase order: RIGHT (+steps, dir 3) = PWM1:3/4, PWM2:2/4, PWM4:1/4, PWM5:0 */
+    for (int i = 0; i < 4; i++) {
+        struct fh_pwm_chip_data_uapi d;
+        memset(&d, 0, sizeof d);
+        d.id = k_pan_pwm_channels[i];
+        d.config.period_ns = period_ns;
+        d.config.duty_ns   = duty_ns;
+        d.config.pulses    = cycles;
+        d.config.stop      = FH_PWM_STOPCTRL_AFTERFINISH | FH_PWM_STOPLVL_LOW;
+        d.config.phase_ns  = forward ? ((unsigned int)(3 - i) * quarter)
+                                     : ((unsigned int)i * quarter);
+        (void)ioctl(fd, FH_IOCTL_SET_PWM_DUTY_CYCLE, &d);
+    }
+
+    uint32_t mask = FH_PWM_PAN_MASK;
+    (void)ioctl(fd, FH_IOCTL_ENABLE_MUL_PWM, &mask);
+
+    int64_t dur_ms = (int64_t)((cycles64 * (uint64_t)period_ns + 999999ULL) / 1000000ULL);
+    return dur_ms < 1 ? 1 : dur_ms;
+}
+
+static int hw_pan_pwm_is_busy(void) {
+    int fd = ensure_pwm_fd();
+    if (fd < 0) return 0;
+    struct fh_pwm_chip_data_uapi d;
+    memset(&d, 0, sizeof d);
+    d.id = k_pan_pwm_channels[0];
+    if (ioctl(fd, FH_IOCTL_GET_PWM_DUTY_CYCLE, &d) != 0) return 0;
+    return d.status.busy ? 1 : 0;
+}
+
+/* ---------------- Tilt hardware backend: 4-GPIO 8-phase wave (GPIO46/41/34/17) ---------------- */
+
+static void write_gpio_bit(int fd, char bit) {
+    ssize_t r;
+    do {
+        r = pwrite(fd, &bit, 1, 0);
+    } while (r < 0 && errno == EINTR);
+    (void)r;
+}
+
+static int open_tilt_gpio_fds(int fds[4]) {
+    for (int i = 0; i < 4; i++) fds[i] = -1;
+    for (int i = 0; i < 4; i++) {
+        char dir[192], path[224];
+        if (resolve_gpio_dir(k_tilt_gpios[i], dir, sizeof dir) != 0) goto fail;
+        int n = snprintf(path, sizeof path, "%s/direction", dir);
+        if (n < 0 || (size_t)n >= sizeof path) goto fail;
+        if (write_text_file(path, "low") != 0) {
+            if (write_text_file(path, "out") != 0) goto fail;
+        }
+        n = snprintf(path, sizeof path, "%s/value", dir);
+        if (n < 0 || (size_t)n >= sizeof path) goto fail;
+        fds[i] = open(path, O_WRONLY | O_CLOEXEC);
+        if (fds[i] < 0) goto fail;
+        write_gpio_bit(fds[i], '0');
+    }
+    return 0;
+fail:
+    for (int i = 0; i < 4; i++) {
+        if (fds[i] >= 0) {
+            write_gpio_bit(fds[i], '0');
+            close(fds[i]);
+            fds[i] = -1;
+        }
+    }
+    return -1;
+}
+
+static void write_tilt_pattern(const int fds[4], uint8_t pat) {
+    for (int i = 0; i < 4; i++) {
+        if (fds[i] < 0) continue;
+        const char bit = ((pat >> (3 - i)) & 1u) ? '1' : '0';
+        write_gpio_bit(fds[i], bit);
+    }
+}
+
+static void close_tilt_gpio_fds(int fds[4]) {
+    for (int i = 0; i < 4; i++) {
+        if (fds[i] >= 0) {
+            write_gpio_bit(fds[i], '0');
+            close(fds[i]);
+            fds[i] = -1;
+        }
+    }
+}
+
+/*
+ * Adaptive sub-millisecond step pacer:
+ * - On kernels with CONFIG_HIGH_RES_TIMERS (res <= 100 us): uses clock_nanosleep(TIMER_ABSTIME).
+ * - On FH8632V2 Linux 3.0.8 (CONFIG_HZ=100, !CONFIG_HIGH_RES_TIMERS, 1 MHz clocksource_fh):
+ *   sleeps coarse chunks (>15 ms) via nanosleep and paces the remaining sub-jiffy window with
+ *   sched_yield() + CLOCK_MONOTONIC so 1.15 ms half-steps stay accurate without starving majestic.
+ */
+static void tilt_wait_until(int64_t target_ns, int high_res) {
+    if (high_res) {
+        for (;;) {
+            if (__atomic_load_n(&g_tilt_cancel, __ATOMIC_ACQUIRE)) return;
+            int64_t now = monotonic_ns();
+            int64_t rem = target_ns - now;
+            if (rem <= 0) return;
+            int64_t wake = (rem > 5000000LL) ? (now + 5000000LL) : target_ns;
+            struct timespec ts;
+            ts.tv_sec  = (time_t)(wake / 1000000000LL);
+            ts.tv_nsec = (long)(wake % 1000000000LL);
+            (void)clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
         }
     }
 
-    /* Dispatch queued axis if hardware mux is now free */
-    if (!g_axes[0].active_hw && !g_axes[1].active_hw) {
-        for (int i = 0; i < 2; i++) {
-            if (g_axes[i].queued) {
-                start_axis_now(i, now);
-                break;
+    for (;;) {
+        if (__atomic_load_n(&g_tilt_cancel, __ATOMIC_ACQUIRE)) return;
+        int64_t rem = target_ns - monotonic_ns();
+        if (rem <= 0) return;
+        if (rem > 15000000LL) {
+            int64_t sleep_ns = rem - 12000000LL;
+            if (sleep_ns > 10000000LL) sleep_ns = 10000000LL;
+            struct timespec req = { 0, (long)sleep_ns };
+            (void)nanosleep(&req, NULL);
+        } else {
+            sched_yield();
+        }
+    }
+}
+
+static void *tilt_worker_fn(void *arg) {
+    (void)arg;
+    struct tilt_job job = g_tilt_job;
+    int fds[4];
+    int have_gpio = (open_tilt_gpio_fds(fds) == 0);
+
+    struct timespec res = { 0, 10000000L };
+    (void)clock_getres(CLOCK_MONOTONIC, &res);
+    int high_res = (res.tv_sec == 0 && res.tv_nsec <= 100000L);
+
+    int64_t step_ns = (int64_t)job.step_us * 1000LL;
+    int64_t next_ns = monotonic_ns();
+    unsigned int phase = g_tilt_phase & 7u;
+
+    for (uint64_t s = 0; s < job.steps; s++) {
+        if (__atomic_load_n(&g_tilt_cancel, __ATOMIC_ACQUIRE)) break;
+
+        uint8_t pat;
+        if (job.dir > 0) {
+            pat = k_tilt_phases[phase];
+            phase = (phase + 1u) & 7u;
+        } else {
+            phase = (phase + 7u) & 7u;
+            pat = k_tilt_phases[phase];
+        }
+
+        if (have_gpio) write_tilt_pattern(fds, pat);
+
+        pthread_mutex_lock(&g_tilt_mu);
+        g_axes[0].pos = clamp_to_limits(&g_axes[0], (long long)g_axes[0].pos + (long long)job.dir);
+        pthread_mutex_unlock(&g_tilt_mu);
+
+        next_ns += step_ns;
+        int64_t now = monotonic_ns();
+        if (now > next_ns + 20000000LL) next_ns = now; /* prevent post-preemption burst stall */
+        tilt_wait_until(next_ns, high_res);
+    }
+
+    /* Always de-energize all 4 Tilt coils (0,0,0,0) on stop or completion */
+    if (have_gpio) close_tilt_gpio_fds(fds);
+
+    pthread_mutex_lock(&g_tilt_mu);
+    g_tilt_phase       = phase;
+    g_axes[0].moving    = 0;
+    g_axes[0].active_hw = 0;
+    pthread_mutex_unlock(&g_tilt_mu);
+
+    __atomic_store_n(&g_tilt_done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void tilt_reap_if_finished(void) {
+    if (g_tilt_thread_valid && __atomic_load_n(&g_tilt_done, __ATOMIC_ACQUIRE)) {
+        (void)pthread_join(g_tilt_thread, NULL);
+        g_tilt_thread_valid = 0;
+    }
+}
+
+static void tilt_stop_worker(void) {
+    if (g_tilt_thread_valid) {
+        __atomic_store_n(&g_tilt_cancel, 1, __ATOMIC_RELEASE);
+        (void)pthread_join(g_tilt_thread, NULL);
+        g_tilt_thread_valid = 0;
+    }
+    pthread_mutex_lock(&g_tilt_mu);
+    g_axes[0].moving    = 0;
+    g_axes[0].active_hw = 0;
+    pthread_mutex_unlock(&g_tilt_mu);
+}
+
+static void tilt_atexit_cleanup(void) {
+    tilt_stop_worker();
+    hw_pan_pwm_stop();
+}
+
+static int tilt_start_worker(int64_t delta, unsigned period_us) {
+    tilt_stop_worker();
+    if (delta == 0) return 0;
+
+    unsigned eff_us = period_us;
+    if (!use_mock_hw()) {
+        if (eff_us < TILT_HW_STEP_US_MIN) eff_us = TILT_HW_STEP_US_MIN;
+        if (eff_us > TILT_HW_STEP_US_MAX) eff_us = TILT_HW_STEP_US_MAX;
+    } else {
+        int div = mock_speedup_div();
+        if (div > 1) {
+            eff_us /= (unsigned)div;
+            if (eff_us < 50u) eff_us = 50u;
+        }
+    }
+
+    uint64_t abs_delta = (delta > 0) ? (uint64_t)delta : (uint64_t)(-delta);
+    g_tilt_job.steps   = abs_delta;
+    g_tilt_job.dir     = (delta > 0) ? 1 : -1;
+    g_tilt_job.step_us = eff_us;
+
+    __atomic_store_n(&g_tilt_cancel, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_tilt_done, 0, __ATOMIC_RELEASE);
+
+    pthread_mutex_lock(&g_tilt_mu);
+    g_axes[0].moving    = 1;
+    g_axes[0].active_hw = 1;
+    pthread_mutex_unlock(&g_tilt_mu);
+
+    if (!g_tilt_atexit_reg) {
+        atexit(tilt_atexit_cleanup);
+        g_tilt_atexit_reg = 1;
+    }
+
+    if (pthread_create(&g_tilt_thread, NULL, tilt_worker_fn, NULL) != 0) {
+        pthread_mutex_lock(&g_tilt_mu);
+        g_axes[0].moving    = 0;
+        g_axes[0].active_hw = 0;
+        pthread_mutex_unlock(&g_tilt_mu);
+        __atomic_store_n(&g_tilt_done, 1, __ATOMIC_RELEASE);
+        return -1;
+    }
+    g_tilt_thread_valid = 1;
+    return 0;
+}
+
+/* ---------------- Common Stepper State Machine (Independent Axes) ---------------- */
+
+static void start_axis_now(int idx, int64_t delta, unsigned period_us, int64_t now) {
+    struct stepper_axis *a = &g_axes[idx];
+    if (delta == 0) {
+        if (idx == 0) {
+            pthread_mutex_lock(&g_tilt_mu);
+            a->moving = 0;
+            a->active_hw = 0;
+            pthread_mutex_unlock(&g_tilt_mu);
+        } else {
+            a->moving = 0;
+            a->active_hw = 0;
+        }
+        return;
+    }
+
+    uint64_t abs_delta = (delta > 0) ? (uint64_t)delta : (uint64_t)(-delta);
+    long target = clamp_to_limits(a, (long long)a->pos + (long long)delta);
+
+    if (idx == 0) {
+        /* Tilt (/dev/stepper0): dedicated 4-GPIO 8-phase wave worker */
+        a->start_pos  = a->pos;
+        a->target_pos = target;
+        a->period_us  = period_us;
+        a->start_ms   = now;
+        if (tilt_use_gpio_worker() && tilt_start_worker(delta, period_us) == 0) {
+            a->end_ms = now + calc_duration_ms(abs_delta, period_us);
+            return;
+        }
+        /* Mock time-based fallback (e.g., FH8632_HW_MOCK=1 without live GPIO sysfs) */
+        a->end_ms    = now + calc_duration_ms(abs_delta, period_us);
+        a->moving    = 1;
+        a->active_hw = 1;
+        return;
+    }
+
+    /* Pan (/dev/stepper1): Fullhan hardware PWM1/2/4/5 */
+    a->start_pos  = a->pos;
+    a->target_pos = target;
+    a->period_us  = period_us;
+    a->start_ms   = now;
+    int64_t hw_dur_ms = hw_pan_pwm_start(delta, period_us);
+    a->end_ms     = now + ((hw_dur_ms > 0) ? hw_dur_ms : calc_duration_ms(abs_delta, period_us));
+    a->moving     = 1;
+    a->active_hw  = 1;
+}
+
+static void stepper_poll(int64_t now) {
+    /* 1. Tilt (idx 0): reap worker if finished, or update mock progress */
+    tilt_reap_if_finished();
+    if (!g_tilt_thread_valid && !tilt_use_gpio_worker()) {
+        struct stepper_axis *t = &g_axes[0];
+        if (t->active_hw) {
+            int64_t dur = t->end_ms - t->start_ms;
+            int64_t el  = now - t->start_ms;
+            if (el < 0) el = 0;
+            if (now >= t->end_ms) {
+                t->pos       = t->target_pos;
+                t->moving    = 0;
+                t->active_hw = 0;
+            } else if (dur > 0) {
+                int64_t delta = (int64_t)t->target_pos - (int64_t)t->start_pos;
+                int64_t cur = (int64_t)t->start_pos + (delta * el / dur);
+                t->pos = clamp_to_limits(t, (long long)cur);
             }
+        }
+    }
+
+    /* 2. Pan (idx 1): update hardware PWM progress / completion */
+    struct stepper_axis *p = &g_axes[1];
+    if (p->active_hw) {
+        int64_t dur = p->end_ms - p->start_ms;
+        int64_t el  = now - p->start_ms;
+        if (el < 0) el = 0;
+
+        if (now >= p->end_ms) {
+            /* If real hardware PWM is still finishing last pulse, wait briefly up to +150ms */
+            if (ensure_pwm_fd() >= 0 && hw_pan_pwm_is_busy() && (now - p->end_ms) < 150) {
+                p->pos = p->target_pos;
+                return;
+            }
+            hw_pan_pwm_stop();
+            p->pos       = p->target_pos;
+            p->moving    = 0;
+            p->active_hw = 0;
+        } else if (dur > 0) {
+            int64_t delta = (int64_t)p->target_pos - (int64_t)p->start_pos;
+            int64_t cur = (int64_t)p->start_pos + (delta * el / dur);
+            p->pos = clamp_to_limits(p, (long long)cur);
         }
     }
 }
@@ -395,13 +706,17 @@ static int dev_to_axis(const char *dev) {
 }
 
 void fh8632_stepper_reset(void) {
-    hw_pwm_stop();
+    tilt_stop_worker();
+    hw_pan_pwm_stop();
     if (g_pwm_fd >= 0) { close(g_pwm_fd); g_pwm_fd = -1; }
+    pthread_mutex_lock(&g_tilt_mu);
     memset(g_axes, 0, sizeof g_axes);
     for (int i = 0; i < 2; i++) {
         g_axes[i].min_lim = STEP_UNLIM_MIN;
         g_axes[i].max_lim = STEP_UNLIM_MAX;
     }
+    g_tilt_phase = 0;
+    pthread_mutex_unlock(&g_tilt_mu);
 }
 
 size_t fh8632_stepper_read(const char *dev, char *buf, size_t sz) {
@@ -409,9 +724,25 @@ size_t fh8632_stepper_read(const char *dev, char *buf, size_t sz) {
     if (idx < 0 || !buf || sz < 16) return 0;
 
     stepper_poll(monotonic_ms());
-    const struct stepper_axis *a = &g_axes[idx];
+
+    long pos, min_lim, max_lim;
+    int moving;
+    if (idx == 0) {
+        pthread_mutex_lock(&g_tilt_mu);
+        pos     = g_axes[0].pos;
+        moving  = g_axes[0].moving;
+        min_lim = g_axes[0].min_lim;
+        max_lim = g_axes[0].max_lim;
+        pthread_mutex_unlock(&g_tilt_mu);
+    } else {
+        pos     = g_axes[1].pos;
+        moving  = g_axes[1].moving;
+        min_lim = g_axes[1].min_lim;
+        max_lim = g_axes[1].max_lim;
+    }
+
     int n = snprintf(buf, sz, "pos: %ld, status: %s, limits: [%ld, %ld]\n",
-                     a->pos, a->moving ? "moving" : "idle", a->min_lim, a->max_lim);
+                     pos, moving ? "moving" : "idle", min_lim, max_lim);
     if (n < 0) return 0;
     return ((size_t)n >= sz) ? (sz - 1) : (size_t)n;
 }
@@ -426,7 +757,6 @@ int fh8632_stepper_write(const char *dev, const char *cmd) {
     stepper_poll(now);
 
     struct stepper_axis *a = &g_axes[idx];
-    int other = 1 - idx;
 
     switch (cmd[0]) {
     case '0':
@@ -438,65 +768,52 @@ int fh8632_stepper_write(const char *dev, const char *cmd) {
         if (period_us < STEP_US_MIN) period_us = STEP_US_MIN;
         if (period_us > STEP_US_MAX) period_us = STEP_US_MAX;
 
-        /* Cancel any previous motion on THIS axis */
-        if (a->active_hw) {
-            hw_pwm_stop();
+        /* Cancel any previous motion on THIS axis only (other axis stays independent) */
+        if (idx == 0) {
+            tilt_stop_worker();
+        } else if (a->active_hw) {
+            hw_pan_pwm_stop();
             a->active_hw = 0;
+            a->moving = 0;
         }
-        a->queued = 0;
-        a->moving = 0;
 
         long target = clamp_to_limits(a, (long long)a->pos + (long long)steps);
         int64_t delta64 = (int64_t)target - (int64_t)a->pos;
-        if (delta64 == 0) {
-            if (g_axes[other].queued && !g_axes[other].active_hw)
-                start_axis_now(other, now);
-            return 1;
-        }
+        if (delta64 == 0) return 1;
         if (delta64 > STEP_UNLIM_MAX) delta64 = STEP_UNLIM_MAX;
         if (delta64 < -STEP_UNLIM_MAX) delta64 = -STEP_UNLIM_MAX;
 
-        a->period_us     = period_us;
-        a->pending_steps = (long)delta64;
-
-        if (g_axes[other].active_hw) {
-            /* Hardware PWM/mux busy with the other axis: queue non-blocking */
-            a->moving = 1;
-            a->queued = 1;
-        } else {
-            start_axis_now(idx, now);
-        }
+        start_axis_now(idx, delta64, period_us, now);
         return 1;
     }
     case '3': /* Stop */
-        if (a->active_hw) {
-            hw_pwm_stop();
+        if (idx == 0) {
+            tilt_stop_worker();
+        } else {
+            if (a->active_hw) hw_pan_pwm_stop();
             a->active_hw = 0;
+            a->moving = 0;
         }
-        a->queued = 0;
-        a->moving = 0;
-        a->pending_steps = 0;
-        /* If the other axis was queued behind us, dispatch it right away */
-        if (g_axes[other].queued && !g_axes[other].active_hw)
-            start_axis_now(other, now);
         return 1;
 
     case '4': /* Zero current position */
-        if (a->active_hw) {
-            hw_pwm_stop();
+        if (idx == 0) {
+            tilt_stop_worker();
+            pthread_mutex_lock(&g_tilt_mu);
+            a->pos = 0;
+            pthread_mutex_unlock(&g_tilt_mu);
+        } else {
+            if (a->active_hw) hw_pan_pwm_stop();
             a->active_hw = 0;
+            a->moving = 0;
+            a->pos = 0;
         }
-        a->queued = 0;
-        a->moving = 0;
-        a->pending_steps = 0;
-        a->pos = 0;
-        if (g_axes[other].queued && !g_axes[other].active_hw)
-            start_axis_now(other, now);
         return 1;
 
     case '5': { /* Set symmetrical span limits: "5 0" clears, "5 T" sets [-T/2, T/2] */
         long span = 0;
         if (sscanf(cmd + 1, " %ld", &span) != 1) return 0;
+        if (idx == 0) pthread_mutex_lock(&g_tilt_mu);
         if (span <= 0) {
             a->has_limits = 0;
             a->min_lim = STEP_UNLIM_MIN;
@@ -507,6 +824,7 @@ int fh8632_stepper_write(const char *dev, const char *cmd) {
             a->min_lim = -(span / 2);
             a->max_lim =  (span / 2);
         }
+        if (idx == 0) pthread_mutex_unlock(&g_tilt_mu);
         return 1;
     }
     default:

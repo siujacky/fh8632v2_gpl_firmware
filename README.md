@@ -22,7 +22,7 @@
 | **Sensor** | `MIS2008` `1920×1080 @ 20 fps`, `GRBG` Bayer, 2-lane MIPI CSI-2 (`i2c-0` `0x30`, reset `GPIO13`) |
 | **ISP** | Fullhan ISP v1 (`ISPP @ 0xE8400000` IRQ 7, `ISPF @ 0xE8500000` IRQ 8) |
 | **Wi-Fi** | iComm-semi `SSV6006C` internal USB (`8065:6000`, `ssv6x5x.ko`, STA + AP mode via `wpa_supplicant 2.12`) |
-| **PTZ Steppers** | `PWM1/2/4/5` + `GPIO46/41/34/17` coils + `GPIO61` H/V axis mux |
+| **PTZ Steppers** | **Dual independent motors:** Pan (`3680` half-steps) via `/dev/fh_pwm` (`PWM1/2/4/5`, `>= 10 ms` cycle, 37.5% duty); Tilt (`1040` half-steps) via 4-GPIO 8-phase half-step wave (`GPIO46/41/34/17`, `>= 1150 us`/step, coils de-energized on stop) |
 | **Watchdog** | Synopsys DesignWare `fh_wdt.0` (`/dev/watchdog0 -> /dev/watchdog`, `60 s` timeout, fed every `5 s`) |
 | **Kernel** | OpenIPC `fh8833v100` Linux `3.0.8` (`XM25QH64C` SPI NOR + `30 MHz` FH8833 UART clock) |
 | **UART Console** | `115200 8N1` (`ttyS0`, 3.3 V TTL); U-Boot interrupt key: **`E`** |
@@ -40,7 +40,7 @@
 
 ### Step 2: Auto-Flash on Power-On
 1. Power off the camera, insert the microSD card, and power on.
-2. **Do not unplug power for ~2 minutes.** Stock U-Boot (`auto_update_fw`) detects `one_fh8632.bin`, checks offset `+0x08` (`0x6B132E84 != 0x640FF534` factory timestamp, and `!= 0x6B132E83` so earlier v1.0 units also auto-upgrade cleanly), erases & writes `0x000000–0x7DFFFF`, and automatically reboots.
+2. **Do not unplug power for ~2 minutes.** Stock U-Boot (`auto_update_fw`) detects `one_fh8632.bin`, checks offset `+0x08` (`0x6B132E85 != 0x640FF534` factory timestamp, and `!= 0x6B132E83` / `0x6B132E84` so earlier v1.0 / v1.0.1 units also auto-upgrade cleanly), erases & writes `0x000000–0x7DFFFF`, and automatically reboots.
 3. On reboot, U-Boot sees the matching timestamp (`version same!!!`) and boots directly into OpenIPC + Fuss-Cam even if the microSD card is still inserted. You can remove the card (or delete `one_fh8632.bin`) once booted.
 
 ### Step 3: Connect to Wi-Fi via Setup Hotspot (Zero UART)
@@ -92,7 +92,7 @@ Two zero-flash options are included so you can test new kernels and rootfs build
 | **Snapshot** | `https://<ip>/api/snapshot.jpg` (`1920×1080`, `~66–340 KB`, `1 MiB` buffer, neutral true-color RGB) |
 | **ONVIF / API Docs** | `http://<ip>/onvif/device_service`, `https://<ip>/docs`, `https://<ip>/openapi.json` |
 | **RAM Headroom** | `~23.3 – 24.0 MiB` free / `32 MiB` Linux usable (`~75%` free) |
-| **Flash Headroom** | `mtd3` kernel: `+300 KiB` free · `mtd4` SquashFS: `+384 KiB` free (`3,712 KiB` used) · `mtd5` JFFS2: `~1.3 MiB` free |
+| **Flash Headroom** | `mtd3` kernel: `+300 KiB` free · `mtd4` SquashFS: `+376 KiB` free (`3,720 KiB` used) · `mtd5` JFFS2: `~1.3 MiB` free |
 | **Hardware Watchdog** | `armed, 60 s timeout, fed every 5 s` (`fh_wdt.0`, verified stable past `37 min+` uptime) |
 
 > **Hardware Note (Warm Reboot & `SSV6006C`):** This PCB revision wires `SSV6006C` directly to 3.3 V with no Wi-Fi power-cycle GPIO (`port_wifi_pwr=255`). If `wlan0` does not re-enumerate after a software-only warm `reboot`, unplug and replug USB power once to cold-reset the `SSV6006C` Wi-Fi chip.
@@ -105,7 +105,7 @@ Two zero-flash options are included so you can test new kernels and rootfs build
 |---|---|
 | [`release/v1.0/`](release/v1.0/) | Ready-to-flash sanitized binaries (`one_fh8632.bin`, `uImage.fh8833v100`, `rootfs.openipc-fuss-fh8632v2.squashfs`, `SHA256SUMS.txt`) |
 | [`docs/ARCHITECTURE_AND_HANDOVER.md`](docs/ARCHITECTURE_AND_HANDOVER.md) | **Complete engineering handover guide** (SoC/DDR/flash maps, ISP v1 registers, services, rebuild-from-scratch & unbricking runbooks) |
-| [`docs/LESSONS_LEARNED.md`](docs/LESSONS_LEARNED.md) | **12 deep-dive real-silicon lessons learned** (symptom → root cause → exact fix for every trap encountered) |
+| [`docs/LESSONS_LEARNED.md`](docs/LESSONS_LEARNED.md) | **13 deep-dive real-silicon lessons learned** (symptom → root cause → exact fix for every trap encountered) |
 | [`docs/ONE_FH8632_BIN_SPEC.md`](docs/ONE_FH8632_BIN_SPEC.md) | Byte-level specification of stock U-Boot `auto_update_fw` & `mtd1` CRC32 format |
 | [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md) | Stock Xiaoyi security audit + OpenIPC/Fuss-Cam v1.0 threat model & hardening checklist |
 | [`isp_fh8632v1/`](isp_fh8632v1/) | Clean-room `GPL-3.0-only` FH8632V2 ISP v1 engine (`libisp_fh8632v1.c`, `libmipi_fh8632v1.c`, `libispcore_stub.c`, `Makefile`) |

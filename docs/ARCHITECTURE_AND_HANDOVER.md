@@ -14,7 +14,7 @@ This handover guide provides everything an engineer or AI agent needs to underst
 | **Image Sensor** | `MIS2008` (`1920×1080 @ 20 fps`, `3200×1125` total frame at 20 fps, `GRBG` Bayer `bayer=1`, 2-lane MIPI CSI-2, `i2c-0` address `0x30`, reset on `GPIO13`) |
 | **ISP Pipeline** | Fullhan **ISP v1** (`ISPP @ 0xE8400000` IRQ 7, `ISPF @ 0xE8500000` IRQ 8) — *not* ISP v2 (`0xEA000000`) |
 | **Wi-Fi** | iComm-semi `SSV6006C` internal USB (`idVendor=8065`, `idProduct=6000`, `ehci`/`fh_otg` port 1, MAC stored in chip eFuse) |
-| **PTZ Motors** | 4-phase unipolar steppers driven via `PWM1/2/4/5` (`25 MHz` clock, `6 ms` period, `2.25 ms` duty, 90° phase steps) + `GPIO46/41/34/17` coil enable + `GPIO61` H/V axis mux |
+| **PTZ Motors** | **Dual independent 4-phase unipolar steppers (`hw_ver[8]=='1'`):** Pan (`3680` half-steps) driven by `/dev/fh_pwm` (`PWM1[2]/PWM2[1]/PWM4[1]/PWM5[1]`, `mask=0x36`, 8 half-steps/cycle, `>= 10 ms` period, 37.5% duty, 90° phase steps); Tilt (`1040` half-steps) driven by 4-GPIO 8-phase half-step wave (`GPIO46/41/34/17`, `{0x9,0x1,0x3,0x2,0x6,0x4,0xc,0x8}`, `>= 1150 us`/step, coils de-energized to `0` on stop). `GPIO61` is speaker PA enable (`port_audio_enable=61`), not a PTZ mux. |
 | **Hardware Watchdog** | Synopsys DesignWare `fh_wdt.0` (`1 MHz` `wdt_clk`, `2.1 s` HW timer, `60 s` userspace heartbeat, `/dev/watchdog` `misc 10, 130`, symlinked to `/dev/watchdog0`) |
 | **UART Console** | `ttyS0` (`MMIO 0xF0700000`, IRQ 30, `30 MHz` UART clock, **`115200 8N1`**, 3.3 V TTL); stock U-Boot interrupt key: **`E`** |
 | **microSD Slot** | `FH_MMC: 0` (`mmcblk0`, FAT32 partition 1 monitored on boot by stock U-Boot `auto_update_fw` for `one_fh8632.bin`) |
@@ -25,7 +25,7 @@ This handover guide provides everything an engineer or AI agent needs to underst
 
 ```mermaid
 flowchart TD
-    BROM["Fullhan Mask BootROM"] --> M0["mtd0 @ 0x000000 (64 KiB)\n2BL*OABD DDR Training + Boot Table\n(+0x08 UTC timestamp = 0x6B132E84)"]
+    BROM["Fullhan Mask BootROM"] --> M0["mtd0 @ 0x000000 (64 KiB)\n2BL*OABD DDR Training + Boot Table\n(+0x08 UTC timestamp = 0x6B132E85)"]
     M0 --> M2["mtd2 @ 0x020000 (256 KiB)\nStock U-Boot 2010.06 (TEXT_BASE 0xA0800000)"]
     M2 --> AUTO{"auto_update_fw\nSD /one_fh8632.bin?\n+0x08 != SPI NOR?"}
     AUTO -- "Different" --> FLASH["sf erase 0 7E0000\nsf write a1000000 0 7E0000\nreset (mtd6/mtd7 preserved!)"]
@@ -56,7 +56,7 @@ flowchart TD
 | `mtd1` | `0x010000` | `64 KiB` `uboot-env` | `64 KiB` `uboot-env` | Clean OpenIPC env + valid `0xFFFC` CRC32 |
 | `mtd2` | `0x020000` | `256 KiB` `uboot` | `256 KiB` `uboot` | Untouched stock `U-Boot 2010.06` |
 | `mtd3` | `0x060000` | `2,816 KiB` `kernel` | **`2,048 KiB` `kernel`** | `uImage.fh8833v100` (`1,747 KiB`, **`+300 KiB` free**) |
-| `mtd4` | `0x260000` | `3,328 KiB` `home` | **`4,096 KiB` `rootfs`** | XZ SquashFS (`3,712 KiB`, **`+384 KiB` free**) |
+| `mtd4` | `0x260000` | `3,328 KiB` `home` | **`4,096 KiB` `rootfs`** | XZ SquashFS (`3,720 KiB`, **`+376 KiB` free**) |
 | `mtd5` | `0x660000` | `1,536 KiB` `backup` | **`1,536 KiB` `rootfs_data`** | Clean JFFS2 `/overlay` (`~1.3 MiB` free for `/mnt/persist/cctv`) |
 | `mtd6` | `0x7E0000` | `64 KiB` `mfc` | `64 KiB` `mfc` | **Protected / untouched** |
 | `mtd7` | `0x7F0000` | `64 KiB` `conf` | `64 KiB` `conf` | **Protected / untouched** |
@@ -87,8 +87,11 @@ Replaces OpenIPC's incompatible ISP v2 blobs while exposing the full `API_ISP_*`
 - When `/mnt/persist/cctv/wpa.conf` is absent (fresh flash or factory reset), `S99network` broadcasts open hotspot **`CCTV-Setup-XXXX`** (`192.168.4.1/24`), and `onvifd` serves DHCP (`dhcpd_min.c`), captive-portal DNS (`dnscap_min.c`), and the Wi-Fi setup page (`http://192.168.4.1/setup`).
 - **Warm-reboot hardware quirk:** This PCB revision wires `SSV6006C` directly to 3.3 V without a Wi-Fi power-cycle GPIO (`port_wifi_pwr=255`). If `wlan0` does not re-enumerate after a software-only warm `reboot`, unplug and replug USB power once to cold-reset `SSV6006C`.
 
-### 3.4 PTZ Stepper Backend (`fuss_adapter/fh8632_hw.c`)
-- Pinmux configured early in `S34fh8632_hw` via `/proc/driver/pinctrl`: `PWM1/2/4/5` + `GPIO46/41/34/17` coils + `GPIO61` H/V axis mux.
+### 3.4 Dual-Motor PTZ Stepper Backend (`fuss_adapter/fh8632_hw.c`)
+- Pinmux configured early in `S34fh8632_hw` via `/proc/driver/pinctrl`:
+  - **Pan (`/dev/stepper1`, `3680` half-steps):** `PWM1[2]` (`PAD22`), `PWM2[1]` (`PAD23`), `PWM4[1]` (`PAD28`), `PWM5[1]` (`PAD29`) driven via `/dev/fh_pwm` (`FH_IOCTL_SET_PWM_DUTY_CYCLE` + `FH_IOCTL_ENABLE_MUL_PWM` with `mask = 0x36`, 8 half-steps per electrical cycle, `>= 10 ms` period, 37.5% duty, quarter-period quadrature phases; always clears `GLOBAL_CTRL2` before programming so every move sees a clean `0 -> 0x36` rising edge).
+  - **Tilt (`/dev/stepper0`, `1040` half-steps):** `GPIO46` (`PAD32`), `GPIO41` (`PAD26`), `GPIO34` (`PAD17`), `GPIO17` (`PAD18`) pre-exported LOW in `S34fh8632_hw` and stepped by a lightweight background `pthread` worker using stock `gpio_wave`'s exact 8-phase half-step table `{0x9, 0x1, 0x3, 0x2, 0x6, 0x4, 0xc, 0x8}` (`>= 1150 us`/step) with adaptive `CLOCK_MONOTONIC` pacing (supporting Linux `3.0.8` `CONFIG_HZ=100` without `CONFIG_HIGH_RES_TIMERS`) and immediate `(0, 0, 0, 0)` coil de-energization on stop or completion.
+  - **Conflict avoidance:** `GPIO61` (`port_audio_enable=61`) is left untouched for speaker PA control (`fh8632-ctl pa on|off`), and `FH8632_GPIO_BUTTON` is disabled (`255`, since the factory reset switch uses `/proc/driver/sadc`) so `onvifd` never polls `GPIO16`/`PAD22` (`PWM1[2]`) as an active-low reset button.
 - `onvifd` owns PTZ auto-calibration (`/tmp/booted` sentinel signals no vendor app is present) and exposes ONVIF PTZ + Web UI controls + 8 presets + live telemetry in `/api/debug`.
 
 ### 3.5 Hardware Watchdog (`fh_wdt.0` + `onvifd`)

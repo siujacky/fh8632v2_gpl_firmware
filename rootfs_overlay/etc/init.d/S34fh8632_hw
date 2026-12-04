@@ -25,7 +25,10 @@ start() {
 	# Tell onvifd no legacy vendor app will calibrate PTZ (onvifd owns PTZ calibration)
 	: > /tmp/booted
 
-	# Exact FH8632V2 pinmux verified from factory lower_half_init.sh (PWM1/2/4/5 + PTZ H/V mux GPIO61 + coils)
+	# Exact FH8632V2 pinmux verified from factory lower_half_init.sh:
+	#   Pan  (/dev/stepper1): PWM1[2]=PAD22, PWM2[1]=PAD23, PWM4[1]=PAD28, PWM5[1]=PAD29
+	#   Tilt (/dev/stepper0): GPIO46=PAD32, GPIO41=PAD26, GPIO34=PAD17, GPIO17=PAD18
+	#   Audio PA enable:      GPIO61=PAD66
 	if [ -w /proc/driver/pinctrl ]; then
 		for cmd in \
 			"mux,PWM1,PWM1,2" \
@@ -38,6 +41,22 @@ start() {
 			"dev,GPIO17,0,0" "mux,GPIO17,GPIO17,0" \
 			"dev,GPIO61,0,0" "mux,GPIO61,GPIO61,0"; do
 			echo "$cmd" > /proc/driver/pinctrl 2>/dev/null || true
+		done
+	fi
+
+	# Pre-export Tilt stepper coils (GPIO46/41/34/17) as outputs LOW (de-energized)
+	if [ -w /sys/class/gpio/export ]; then
+		for g in 46 41 34 17; do
+			echo "$g" > /sys/class/gpio/export 2>/dev/null || true
+			for d in "/sys/class/gpio/GPIO$g" "/sys/class/gpio/gpio$g"; do
+				if [ -d "$d" ]; then
+					echo low > "$d/direction" 2>/dev/null || {
+						echo out > "$d/direction" 2>/dev/null || true
+						echo 0 > "$d/value" 2>/dev/null || true
+					}
+					break
+				fi
+			done
 		done
 	fi
 

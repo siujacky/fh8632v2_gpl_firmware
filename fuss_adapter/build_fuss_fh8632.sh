@@ -61,7 +61,7 @@ arm_link() {
     -Os -static -Wl,--gc-sections "$@"
 }
 nat_cc() {
-  gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+  gcc -std=gnu11 -pthread -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Wall -Wextra -Werror -DFH8632_BOARD=1 -DCCTV_LOW_RAM=1 "$@"
 }
 

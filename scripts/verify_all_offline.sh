@@ -83,7 +83,7 @@ echo " 7. onvifd Patch Unit Suite (ASan/UBSan) + ARMv6KZ FH8632V2 Live E2E"
 echo "========================================================================"
 (
   cd "$STAGE/sdimage/onvif"
-  gcc -std=gnu11 -D_GNU_SOURCE= -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+  gcc -std=gnu11 -pthread -D_GNU_SOURCE= -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
     -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Wno-format-truncation \
     -DFH8632_BOARD=1 -I. -o "$W/unit_onvifd" \
     "$FUSS_REPO/webapp/on_camera/test_onvifd_patch.c" \

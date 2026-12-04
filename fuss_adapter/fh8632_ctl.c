@@ -32,12 +32,12 @@ static void usage(void) {
             "  ir <on|off>                IR LED (GPIO%d)\n"
             "  white <on|off>             White/status LED (GPIO%d)\n"
             "  alarm <on|off>             Alarm/red LED (GPIO%d)\n"
-            "  pa <on|off>                Speaker PA / mux (GPIO%d)\n"
+            "  pa <on|off>                Speaker PA enable (GPIO%d)\n"
             "  ircut <day|night>          IR-Cut filter pulse (GPIO%d/%d)\n"
-            "  ptz <pan|tilt> <steps> [us] step motor test via /dev/fh_pwm\n"
+            "  ptz <pan|tilt> <steps> [us] PTZ test (pan: PWM1/2/4/5, tilt: GPIO46/41/34/17)\n"
             "  snap <outfile.jpg>         fetch live JPEG from majestic\n",
             FH8632_GPIO_IR_LED, FH8632_GPIO_WHITE_LED, FH8632_GPIO_ALARM_LED,
-            FH8632_GPIO_PTZ_MUX, FH8632_GPIO_IRCUT_A, FH8632_GPIO_IRCUT_B);
+            FH8632_GPIO_AUDIO_PA, FH8632_GPIO_IRCUT_A, FH8632_GPIO_IRCUT_B);
 }
 
 static int parse_on_off(const char *s) {

@@ -76,14 +76,14 @@ static void test_stepper(void) {
     wait_idle("/dev/stepper1", b, sizeof b);
     CHECK(sscanf(b, "pos: %ld", &pos) == 1 && pos == 1840, "pan clamped at +1840");
 
-    /* Simultaneous pan + tilt queued dispatch (shared PWM mux) */
+    /* Simultaneous independent pan + tilt motion (dual motors: PWM Pan + GPIO Tilt) */
     CHECK(fh8632_stepper_write("/dev/stepper0", "5 1040") == 1, "set tilt span 1040");
     CHECK(fh8632_stepper_write("/dev/stepper1", "2 -1840,1500") == 1, "pan back to 0");
-    CHECK(fh8632_stepper_write("/dev/stepper0", "2 400,1500") == 1, "tilt queued to +400");
+    CHECK(fh8632_stepper_write("/dev/stepper0", "2 400,1500") == 1, "tilt simultaneous to +400");
     wait_idle("/dev/stepper1", b, sizeof b);
     CHECK(sscanf(b, "pos: %ld", &pos) == 1 && pos == 0, "pan finished at 0");
     wait_idle("/dev/stepper0", b, sizeof b);
-    CHECK(sscanf(b, "pos: %ld", &pos) == 1 && pos == 400, "queued tilt auto-dispatched and finished at +400");
+    CHECK(sscanf(b, "pos: %ld", &pos) == 1 && pos == 400, "tilt finished concurrently at +400");
 
     /* Mid-move stop ('3') */
     setenv("FH8632_MOCK_SPEEDUP", "1", 1);
@@ -93,7 +93,75 @@ static void test_stepper(void) {
     CHECK(fh8632_stepper_read("/dev/stepper1", b, sizeof b) > 0, "read after stop");
     CHECK(sscanf(b, "pos: %ld, status: %15[a-z]", &pos, st) == 2 && !strcmp(st, "idle") && pos >= 0 && pos < 1000,
           "stopped cleanly before target");
-    printf("PASS: stepper PTZ protocol + mux queue + clamping + stop\n");
+    printf("PASS: stepper PTZ protocol + independent dual axes + clamping + stop\n");
+}
+
+static void test_tilt_gpio_worker(void) {
+    char tmpl[] = "/tmp/fh8632_tilt_XXXXXX";
+    char *root = mkdtemp(tmpl);
+    CHECK(root != NULL, "mkdtemp tilt gpio root");
+
+    const int pins[4] = {
+        FH8632_GPIO_TILT_A, FH8632_GPIO_TILT_B, FH8632_GPIO_TILT_C, FH8632_GPIO_TILT_D
+    };
+    for (int i = 0; i < 4; i++) {
+        char d[256], f[280];
+        snprintf(d, sizeof d, "%s/GPIO%d", root, pins[i]);
+        CHECK(mkdir(d, 0755) == 0, "mkdir tilt GPIO");
+        snprintf(f, sizeof f, "%s/direction", d);
+        FILE *fp = fopen(f, "w"); CHECK(fp != NULL, "create tilt direction"); fclose(fp);
+        snprintf(f, sizeof f, "%s/value", d);
+        fp = fopen(f, "w"); CHECK(fp != NULL, "create tilt value"); fputs("1\n", fp); fclose(fp);
+    }
+
+    setenv("FH8632_GPIO_ROOT", root, 1);
+    setenv("FH8632_HW_MOCK", "1", 1);
+    setenv("FH8632_TILT_GPIO_LIVE", "1", 1);
+    setenv("FH8632_MOCK_SPEEDUP", "30", 1);
+    fh8632_stepper_reset();
+
+    char b[128];
+    long pos = 0;
+    char st[16] = "";
+
+    /* Forward +24 half-steps, then reverse -16 half-steps -> net +8 */
+    CHECK(fh8632_stepper_write("/dev/stepper0", "5 1040") == 1, "tilt live set limits");
+    CHECK(fh8632_stepper_write("/dev/stepper0", "2 24,1500") == 1, "tilt live +24");
+    wait_idle("/dev/stepper0", b, sizeof b);
+    CHECK(sscanf(b, "pos: %ld, status: %15[a-z]", &pos, st) == 2 && pos == 24 && !strcmp(st, "idle"),
+          "tilt live reached +24");
+
+    /* Coils MUST be de-energized (0,0,0,0) after completion */
+    for (int i = 0; i < 4; i++) {
+        int v = -1;
+        CHECK(fh8632_gpio_read(pins[i], &v) == 0 && v == 0, "tilt coil de-energized after move");
+    }
+
+    CHECK(fh8632_stepper_write("/dev/stepper0", "2 -16,1500") == 1, "tilt live -16");
+    wait_idle("/dev/stepper0", b, sizeof b);
+    CHECK(sscanf(b, "pos: %ld, status: %15[a-z]", &pos, st) == 2 && pos == 8 && !strcmp(st, "idle"),
+          "tilt live reached +8");
+
+    /* Mid-move stop ('3') cancels worker cleanly and de-energizes all 4 coils */
+    setenv("FH8632_MOCK_SPEEDUP", "1", 1);
+    CHECK(fh8632_stepper_write("/dev/stepper0", "2 500,2000") == 1, "tilt live long move");
+    usleep(25000);
+    CHECK(fh8632_stepper_write("/dev/stepper0", "3") == 1, "tilt live stop mid-move");
+    CHECK(fh8632_stepper_read("/dev/stepper0", b, sizeof b) > 0, "tilt live read after stop");
+    CHECK(sscanf(b, "pos: %ld, status: %15[a-z]", &pos, st) == 2 && !strcmp(st, "idle") && pos >= 8 && pos < 508,
+          "tilt live stopped cleanly before target");
+    for (int i = 0; i < 4; i++) {
+        int v = -1;
+        CHECK(fh8632_gpio_read(pins[i], &v) == 0 && v == 0, "tilt coil de-energized after stop");
+    }
+
+    fh8632_stepper_reset();
+    unsetenv("FH8632_TILT_GPIO_LIVE");
+    unsetenv("FH8632_GPIO_ROOT");
+    char cmd[320];
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
+    CHECK(system(cmd) == 0, "cleanup temp tilt gpio root");
+    printf("PASS: Tilt 4-GPIO 8-phase worker (GPIO46/41/34/17 stepping + stop + 0,0,0,0 de-energize)\n");
 }
 
 static void test_gpio_sysfs(void) {
@@ -238,6 +306,7 @@ static void test_snapshot_http(void) {
 
 int main(void) {
     test_stepper();
+    test_tilt_gpio_worker();
     test_gpio_sysfs();
     test_snapshot_http();
     printf("ALL FH8632_HW TESTS PASSED (%d checks)\n", g_pass);

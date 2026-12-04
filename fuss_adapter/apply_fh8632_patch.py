@@ -204,7 +204,7 @@ def patch_onvifd(path: str) -> None:
 #define FIRMWARE   "cctv-sd v0.8\"""",
         """#ifdef FH8632_BOARD
 #define MODEL      "FH8632V2-OPENIPC"
-#define FIRMWARE   "openipc-fuss v1.0"
+#define FIRMWARE   "openipc-fuss v1.0.2"
 #ifndef main
 #define BOARD_PLATFORM "fh8632v2-openipc"
 #else
