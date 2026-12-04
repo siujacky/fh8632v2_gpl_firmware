@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-apply_fh8632_patch.py - Surgical, idempotent staging adapter for Fullhan FH8632V2 (OpenIPC fh8833v100)
-Runs ONLY on the staged copy under /home/dell/fh8632_openipc/fuss_build (never modifies C:\\cctv-1-fuss-cam).
+apply_fh8632_patch.py - Surgical staging adapter for Fullhan FH8632V2 (OpenIPC fh8833v100).
+Runs ONLY on a freshly staged copy of Fuss-Cam (never modifies the upstream checkout).
 """
 import os
 import sys
@@ -504,9 +504,17 @@ static void fh_wdt_disarm_clean(void) {
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
 #ifdef FH8632_BOARD
-    signal(SIGTERM, fh_on_sigterm);
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = fh_on_sigterm;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0; /* omit SA_RESTART so poll()/select() wakes up immediately */
+        sigaction(SIGTERM, &sa, NULL);
+        sigaction(SIGINT, &sa, NULL);
+    }
 #endif""",
-        "install clean SIGTERM magic-close watchdog disarm under FH8632_BOARD",
+        "install clean SIGTERM/SIGINT magic-close watchdog disarm under FH8632_BOARD",
     )
     replace_exact(
         path,

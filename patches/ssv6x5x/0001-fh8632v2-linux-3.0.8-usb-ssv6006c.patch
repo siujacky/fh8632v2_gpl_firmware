@@ -1,4 +1,3 @@
-diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/config.mak b/config.mak
 --- a/config.mak	2026-12-03 21:28:12.285574888 -0600
 +++ b/config.mak	2026-12-03 21:28:33.286382565 -0600
 @@ -2,7 +2,7 @@
@@ -19,7 +18,6 @@ diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '-
  #### end of move from  common mak
  
  
-diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/config_common.mak b/config_common.mak
 --- a/config_common.mak	2026-12-03 21:28:12.285574888 -0600
 +++ b/config_common.mak	2026-12-03 21:28:33.286382565 -0600
 @@ -14,7 +14,7 @@
@@ -31,9 +29,8 @@ diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '-
  
  # Enable -g to help debug. Deassembly from .o to .S would help to track to 
  # the problomatic line from call stack dump.
-diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/hwif/usb/usb.c b/hwif/usb/usb.c
 --- a/hwif/usb/usb.c	2026-12-03 21:28:12.289598688 -0600
-+++ b/hwif/usb/usb.c	2026-12-04 12:27:58.084297124 -0600
++++ b/hwif/usb/usb.c	2026-12-04 15:15:01.102958077 -0600
 @@ -21,6 +21,7 @@
  #include <linux/kref.h>
  #include <linux/uaccess.h>
@@ -42,26 +39,35 @@ diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '-
  #include <linux/mutex.h>
  #include <linux/platform_device.h>
  #include <linux/version.h>
-@@ -876,6 +877,7 @@
+@@ -876,41 +877,80 @@
      .disable_hub_initiated_lpm = 0,
  #endif
  };
 +static struct notifier_block ssv_usb_reboot_nb;
++static bool ssv_usb_reboot_nb_registered;
  #if (defined(CONFIG_SSV_SUPPORT_ANDROID)||defined(CONFIG_SSV_BUILD_AS_ONE_KO))
  int ssv6xxx_usb_init(void)
  #else
-@@ -883,6 +885,7 @@
+ static int __init ssv6xxx_usb_init(void)
  #endif
  {
++    int ret;
      printk(KERN_INFO "ssv6xxx_usb_init\n");
-+    register_reboot_notifier(&ssv_usb_reboot_nb);
-     return usb_register(&ssv_usb_driver);
+-    return usb_register(&ssv_usb_driver);
++    ret = usb_register(&ssv_usb_driver);
++    if (ret == 0) {
++        if (register_reboot_notifier(&ssv_usb_reboot_nb) == 0)
++            ssv_usb_reboot_nb_registered = true;
++    }
++    return ret;
  }
  static int ssv_usb_do_device_exit(struct device *d, void *arg)
-@@ -892,19 +895,37 @@
-     u32 regval;
-     int ret;
-     if (glue != NULL) {
+ {
+     struct usb_interface *intf = to_usb_interface(d);
+     struct ssv6xxx_usb_glue *glue = usb_get_intfdata(intf);
+-    u32 regval;
+-    int ret;
+-    if (glue != NULL) {
 -        printk(KERN_INFO "ssv_usb_do_device_exit: JUMP to ROM\n");
 -        ret = __ssv6xxx_usb_read_reg(glue, 0xc000001c, &regval);
 -        if (__ssv6xxx_usb_write_reg(glue, 0xc000001c, (regval & 0xfeffffff)));
@@ -71,22 +77,35 @@ diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '-
 -        if (__ssv6xxx_usb_write_reg(glue, 0xc00000e8, (regval | 0x00000004)));
 -        ret = __ssv6xxx_usb_read_reg(glue, 0xc000001c, &regval);
 -        if (__ssv6xxx_usb_write_reg(glue, 0xc000001c, (regval | 0x01000000)));
++    u32 regval = 0;
++    int ret = 0;
++    if (glue != NULL && glue->dev_ready && glue->interface != NULL) {
 +        if (glue->p_wlan_data && glue->p_wlan_data->jump_to_rom && glue->p_wlan_data->usb_param) {
 +            printk(KERN_INFO "ssv_usb_do_device_exit: SSV6006C jump_to_rom\n");
 +            glue->p_wlan_data->jump_to_rom(glue->p_wlan_data->usb_param);
 +        } else {
 +            printk(KERN_INFO "ssv_usb_do_device_exit: JUMP to ROM\n");
 +            ret = __ssv6xxx_usb_read_reg(glue, 0xc000001c, &regval);
-+            if (__ssv6xxx_usb_write_reg(glue, 0xc000001c, (regval & 0xfeffffff)));
-+            ret = __ssv6xxx_usb_read_reg(glue, 0xc00000ec, &regval);
-+            if (__ssv6xxx_usb_write_reg(glue, 0xc00000ec, (regval & 0xffffefff)));
-+            ret = __ssv6xxx_usb_read_reg(glue, 0xc00000e8, &regval);
-+            if (__ssv6xxx_usb_write_reg(glue, 0xc00000e8, (regval | 0x00000004)));
-+            ret = __ssv6xxx_usb_read_reg(glue, 0xc000001c, &regval);
-+            if (__ssv6xxx_usb_write_reg(glue, 0xc000001c, (regval | 0x01000000)));
++            if (ret == 0)
++                ret = __ssv6xxx_usb_write_reg(glue, 0xc000001c, (regval & 0xfeffffff));
++            if (ret == 0)
++                ret = __ssv6xxx_usb_read_reg(glue, 0xc00000ec, &regval);
++            if (ret == 0)
++                ret = __ssv6xxx_usb_write_reg(glue, 0xc00000ec, (regval & 0xffffefff));
++            if (ret == 0)
++                ret = __ssv6xxx_usb_read_reg(glue, 0xc00000e8, &regval);
++            if (ret == 0)
++                ret = __ssv6xxx_usb_write_reg(glue, 0xc00000e8, (regval | 0x00000004));
++            if (ret == 0)
++                ret = __ssv6xxx_usb_read_reg(glue, 0xc000001c, &regval);
++            if (ret == 0)
++                ret = __ssv6xxx_usb_write_reg(glue, 0xc000001c, (regval | 0x01000000));
++            if (ret != 0)
++                printk(KERN_WARNING "ssv_usb_do_device_exit: register reset failed (%d)\n", ret);
 +        }
++        msleep(50);
      }
-     msleep(50);
+-    msleep(50);
      return 0;
  }
 +
@@ -105,17 +124,18 @@ diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '-
  #if (defined(CONFIG_SSV_SUPPORT_ANDROID)||defined(CONFIG_SSV_BUILD_AS_ONE_KO))
  void ssv6xxx_usb_exit(void)
  #else
-@@ -913,6 +934,7 @@
+ static void __exit ssv6xxx_usb_exit(void)
+ #endif
  {
++    if (ssv_usb_reboot_nb_registered) {
++        unregister_reboot_notifier(&ssv_usb_reboot_nb);
++        ssv_usb_reboot_nb_registered = false;
++    }
      if (driver_for_each_device(&ssv_usb_driver.drvwrap.driver, NULL,
                                 NULL, ssv_usb_do_device_exit)) {};
-+    unregister_reboot_notifier(&ssv_usb_reboot_nb);
      printk(KERN_INFO "ssv6xxx_usb_exit\n");
-     usb_deregister(&ssv_usb_driver);
- }
-diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/image/ssv6x5x-wifi.cfg b/image/ssv6x5x-wifi.cfg
 --- a/image/ssv6x5x-wifi.cfg	1969-12-31 18:00:00.000000000 -0600
-+++ b/image/ssv6x5x-wifi.cfg	2026-12-04 12:28:12.482843911 -0600
++++ b/image/ssv6x5x-wifi.cfg	2026-12-04 15:15:30.824744696 -0600
 @@ -0,0 +1,121 @@
 +############################################################
 +# ROCKCHIP RK3X28 & RK322X
@@ -238,7 +258,6 @@ diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '-
 +################################################
 +
 +#	domain = 1
-diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/include/ssv_conf_parser.h b/include/ssv_conf_parser.h
 --- a/include/ssv_conf_parser.h	2026-12-03 21:28:12.301670087 -0600
 +++ b/include/ssv_conf_parser.h	2026-12-03 21:29:11.797942963 -0600
 @@ -1,14 +1,9 @@
@@ -257,89 +276,103 @@ diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '-
  "__CHECK_ENDIAN__",
  "SSV_SUPPORT_HAL",
  "SSV_SUPPORT_SSV6006",
-diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/smac/dev.c b/smac/dev.c
 --- a/smac/dev.c	2026-12-03 21:28:12.309717686 -0600
-+++ b/smac/dev.c	2026-12-04 12:26:59.612637115 -0600
-@@ -3576,6 +3576,13 @@
++++ b/smac/dev.c	2026-12-04 15:15:01.106957043 -0600
+@@ -3576,7 +3576,17 @@
              _if_set_apmode(hw, vif);
          else {
              u8 null_addr[6]= {0, 0, 0, 0, 0, 0};
-+            if (sc->bq4_dtim) {
-+                sc->bq4_dtim = false;
-+                ssv6200_release_bcast_frame_res(sc, vif);
-+                SSV_UNHALT_MNGQ_UNTIL_DTIM(sc->sh);
+-            sc->ap_vif = NULL;
++            if (sc->ap_vif == vif ||
++                (sc->ap_vif == NULL && (sc->bq4_dtim || sc->beacon_usage || sc->enable_beacon))) {
++                if (sc->bq4_dtim) {
++                    sc->bq4_dtim = false;
++                    ssv6200_release_bcast_frame_res(sc, vif);
++                    SSV_UNHALT_MNGQ_UNTIL_DTIM(sc->sh);
++                }
++                if (sc->ap_vif == vif || sc->beacon_usage || sc->enable_beacon)
++                    ssv6xxx_beacon_release(sc);
++                sc->ap_vif = NULL;
 +            }
-+            if (sc->ap_vif == vif || sc->beacon_usage || sc->enable_beacon)
-+                ssv6xxx_beacon_release(sc);
-             sc->ap_vif = NULL;
              SSV_SET_BSSID(sc->sh, null_addr, vif_priv->vif_idx);
              SSV_SET_OP_MODE(sc->sh, SSV6XXX_OPMODE_STA, vif_priv->vif_idx);
-@@ -3609,7 +3616,7 @@
+         }
+@@ -3609,7 +3619,8 @@
  #ifdef CONFIG_SSV6XXX_DEBUGFS
          ssv6xxx_debugfs_remove_interface(sc, vif);
  #endif
 -        if (vif->type == NL80211_IFTYPE_AP) {
-+        if (vif->type == NL80211_IFTYPE_AP || sc->ap_vif == vif || sc->bq4_dtim || sc->beacon_usage) {
++        if (vif->type == NL80211_IFTYPE_AP || sc->ap_vif == vif ||
++            (sc->ap_vif == NULL && (sc->bq4_dtim || sc->beacon_usage))) {
              if (sc->bq4_dtim) {
                  sc->bq4_dtim = false;
                  ssv6200_release_bcast_frame_res(sc, vif);
-diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/smac/hal/ssv6006c/ssv6006_phy.c b/smac/hal/ssv6006c/ssv6006_phy.c
 --- a/smac/hal/ssv6006c/ssv6006_phy.c	2026-12-03 21:28:12.321789085 -0600
-+++ b/smac/hal/ssv6006c/ssv6006_phy.c	2026-12-03 21:30:00.276016479 -0600
-@@ -344,6 +344,9 @@
++++ b/smac/hal/ssv6006c/ssv6006_phy.c	2026-12-04 15:15:01.106957043 -0600
+@@ -344,7 +344,11 @@
      drate_idx_tmp = (u8*) drate_idx;
      for (i = 0; i < SSV6006RC_MAX_RATE_SERIES; i++) {
          *drate_idx_tmp = 0;
-+        #ifndef IEEE80211_TX_CTL_NO_CCK_RATE
-+#define IEEE80211_TX_CTL_NO_CCK_RATE 0
-+#endif
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(3,2,0)
          if ((info->band == INDEX_80211_BAND_5GHZ) || (info->control.vif->p2p == true)||(info->flags & IEEE80211_TX_CTL_NO_CCK_RATE)) {
++#else
++        if ((info->band == INDEX_80211_BAND_5GHZ) || (info->control.vif->p2p == true)) {
++#endif
              *drate_idx_tmp = (SSV6006RC_G_MODE << SSV6006RC_PHY_MODE_SFT) | (SSV6006RC_G_6M << SSV6006RC_RATE_SFT);
          }
-diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/smac/init.c b/smac/init.c
+         ssv6006_set_tx_desc_drate(tx_desc, i, *drate_idx_tmp);
 --- a/smac/init.c	2026-12-03 21:28:12.325812885 -0600
-+++ b/smac/init.c	2026-12-03 21:29:31.747969599 -0600
-@@ -346,8 +346,12 @@
++++ b/smac/init.c	2026-12-04 15:15:01.102958077 -0600
+@@ -346,8 +346,10 @@
  #endif
      }
      if (sh->cfg.hw_caps & SSV6200_HW_CAP_TDLS) {
-+        #ifdef WIPHY_FLAG_SUPPORTS_TDLS
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(3,2,0)
          hw->wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
-+#endif
-+        #ifdef WIPHY_FLAG_TDLS_EXTERNAL_SETUP
          hw->wiphy->flags |= WIPHY_FLAG_TDLS_EXTERNAL_SETUP;
 +#endif
          dev_dbg(sh->sc->dev, "TDLS function enabled in sta.cfg");
      }
      hw->queues = 4;
-diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/ssv6x5x-generic-wlan.c b/ssv6x5x-generic-wlan.c
+@@ -2019,6 +2021,10 @@
+ #ifndef CONFIG_SSV6XXX_HW_DEBUG
+     ieee80211_unregister_hw(sc->hw);
+ #endif
++    if (sc->sh && sc->sh->priv) {
++        sc->sh->priv->jump_to_rom = NULL;
++        sc->sh->priv->usb_param = NULL;
++    }
+     ssv6xxx_deinit_hw(sc);
+     ssv6xxx_deinit_softc(sc);
+     tu_ssv6xxx_hci_deregister(&sc->sh->hci);
+@@ -2124,8 +2130,11 @@
+     ssv6xxx_stop_all_running_threads(sc);
+     ssv6xxx_deinit_device(sc);
+     dev_dbg(sc->dev, "ieee80211_free_hw(): ");
+-    ieee80211_free_hw(hw);
+-    dev_info(sc->dev, "ssv6200: Driver unloaded");
++    {
++        struct device *dev = sc->dev;
++        ieee80211_free_hw(hw);
++        dev_info(dev, "ssv6200: Driver unloaded");
++    }
+     return 0;
+ }
+ EXPORT_SYMBOL(tu_ssv6xxx_dev_remove);
 --- a/ssv6x5x-generic-wlan.c	2026-12-03 21:28:12.353979483 -0600
-+++ b/ssv6x5x-generic-wlan.c	2026-12-03 21:30:27.823285750 -0600
-@@ -1,119 +1,30 @@
--/*
-- * Copyright (c) 2015 iComm-semi Ltd.
-- *
-- * This program is free software: you can redistribute it and/or modify
-- * it under the terms of the GNU General Public License as published by
-- * the Free Software Foundation, either version 3 of the License, or
-- * (at your option) any later version.
-- * This program is distributed in the hope that it will be useful, but
-- * WITHOUT ANY WARRANTY; without even the implied warranty of
-- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
-- * See the GNU General Public License for more details.
-- * You should have received a copy of the GNU General Public License
-- * along with this program. If not, see <http://www.gnu.org/licenses/>.
-- */
--
- #include <linux/irq.h>
++++ b/ssv6x5x-generic-wlan.c	2026-12-04 15:15:01.106957043 -0600
+@@ -13,107 +13,25 @@
+  * along with this program. If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
+-#include <linux/irq.h>
++#include <linux/kernel.h>
  #include <linux/version.h>
  #include <linux/module.h>
- #include <linux/vmalloc.h>
-+#include <linux/platform_device.h>
- #include <linux/gpio.h>
-+#include <linux/pm_runtime.h>
- #include <linux/mmc/host.h>
- #include <linux/delay.h>
+-#include <linux/vmalloc.h>
+-#include <linux/gpio.h>
+-#include <linux/mmc/host.h>
+-#include <linux/delay.h>
 -#include <linux/regulator/consumer.h>
 -#include <asm/io.h>
 -#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0))
@@ -358,8 +391,6 @@ diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '-
 -  __raw_writel(val, CTL_PIN_BASE + (reg)); \
 - } while (0)
 -static int g_wifidev_registered = 0;
-+#include <linux/semaphore.h>
-+#include <linux/skbuff.h>
 +
  extern int tu_ssvdevice_init(void);
  extern void tu_ssvdevice_exit(void);
@@ -449,7 +480,6 @@ diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '-
  module_init(tu_generic_wifi_init_module);
  module_exit(tu_generic_wifi_exit_module);
  
-diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/ssv6x5x.cfg b/ssv6x5x.cfg
 --- a/ssv6x5x.cfg	2026-12-03 21:28:12.353979483 -0600
 +++ b/ssv6x5x.cfg	2026-12-03 21:29:10.493727771 -0600
 @@ -1,35 +1,3 @@

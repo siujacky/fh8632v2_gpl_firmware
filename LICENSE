@@ -1,12 +1,17 @@
-Dual License Notice — Xiaoyi Fullhan FH8632V2 Open Local Firmware (OpenIPC + Fuss-Cam v1.0)
+Multi-License Notice — Xiaoyi Fullhan FH8632V2 Open Local Firmware (OpenIPC + Fuss-Cam v1.0)
 
-1. Original userspace code, clean-room FH8632V2 ISP v1 engine (`isp_fh8632v1/`),
-   clean-room MIS2008 sensor driver (`sensor_mis2008/`), Fuss-Cam hardware adapter
-   & patcher (`fuss_adapter/`), rootfs init scripts & overlay (`rootfs_overlay/`),
-   zero-flash SD initramfs (`sd_init/`), build/verification/SD-flasher scripts
-   (`scripts/`, `wpa_fh8632/`), and documentation (`README.md`, `docs/`,
-   `SECURITY_AUDIT.md`) are licensed under the MIT License (unless an individual
-   file specifies otherwise via its SPDX-License-Identifier header):
+Full verbatim license texts for all open-source licenses used in this repository
+are provided under `LICENSES/` (`MIT.txt`, `GPL-2.0-only.txt`, `GPL-3.0-only.txt`,
+`LGPL-2.1-only.txt`, `BSD-3-Clause.txt`, `Apache-2.0.txt`). Each source file
+carries an `SPDX-License-Identifier` header stating its exact license.
+
+1. MIT License (`LICENSES/MIT.txt`):
+   Original userspace hardware adapter & staging patcher (`fuss_adapter/`),
+   rootfs init scripts & configuration (`rootfs_overlay/`, excluding
+   `rootfs_overlay/usr/bin/load_fullhan`), zero-flash SD initramfs (`sd_init/`),
+   build/verification/flash-image scripts (`scripts/`, `wpa_fh8632/build_wpa_fh8632.sh`),
+   and project documentation (`README.md`, `docs/`, `SECURITY_AUDIT.md`,
+   `THIRD_PARTY_NOTICES.md`) are licensed under the MIT License:
 
    MIT License
 
@@ -30,20 +35,29 @@ Dual License Notice — Xiaoyi Fullhan FH8632V2 Open Local Firmware (OpenIPC + F
    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
    SOFTWARE.
 
-2. Linux kernel patches (`patches/linux/`) and the SSV6006C USB Wi-Fi kernel
-   driver patch (`patches/ssv6x5x/`) are derived from the Linux kernel (`3.0.8`,
-   OpenIPC `fh885x-v100` tree) and `paolosabatino/ssv6x5x` and are licensed under
-   the GNU General Public License, version 2 (GPL-2.0-only). See
-   `THIRD_PARTY_NOTICES.md` for exact upstream repositories, commits, and license
-   provenance for all bundled open-source components (`wpa_supplicant 2.12`
-   BSD-3-Clause, `libnl-tiny` LGPL-2.1, OpenIPC/Buildroot/BusyBox/Dropbear/musl,
-   mbedTLS 3.6.3 LTS Apache-2.0/GPL-2.0, and Fuss-Cam MIT).
+2. GNU General Public License, version 3 (`LICENSES/GPL-3.0-only.txt`):
+   The FH8632V2 ISP v1 userspace libraries (`isp_fh8632v1/`) and `MIS2008` MIPI
+   sensor driver (`sensor_mis2008/`) interface with and derive sensor framework
+   structures and parameter tables from `OpenIPC/openfullhan` (`GPL-3.0-only`)
+   and are licensed under `GPL-3.0-only`.
 
-3. Prebuilt release images under `release/v1.0/` additionally bundle unmodified
-   generic SoC hardware enablement binaries required to boot and drive the
-   Fullhan FH8632V2 silicon (stock generic `mtd0` DDR bootstrap, stock generic
-   `mtd2` U-Boot 2010.06, ARC coprocessor RT-Thread DSP firmware
-   `rtthread_arc_FH8632.bin`, OpenIPC Fullhan media kernel modules, and
-   `ssv6x5x-sw.bin` Wi-Fi radio firmware). These remain subject to their
-   respective upstream copyrights/licenses and are distributed solely for
-   interoperability and hardware enablement on user-owned FH8632V2 devices.
+3. GNU General Public License, version 2 (`LICENSES/GPL-2.0-only.txt`):
+   Linux kernel patches and `.config` (`patches/linux/`, derived from
+   `OpenIPC/linux` branch `fullhan-fh8852v100` commit `8a26d2e4`) and
+   `rootfs_overlay/usr/bin/load_fullhan` (derived from OpenIPC `fh8833v100`) are
+   licensed under `GPL-2.0-only`.
+
+4. SSV6006C USB Wi-Fi Driver Patch (`patches/ssv6x5x/`):
+   Derived from `paolosabatino/ssv6x5x` (commit `a3e896f`). Upstream files carry
+   iComm-semi Ltd. `GPL-3.0-or-later`, `Dual BSD/GPL`, `GPL-2.0`, and `ISC`
+   notices; all upstream copyright and license headers are preserved intact.
+
+5. `wpa_supplicant` Configuration (`wpa_fh8632/wpa_supplicant.config`):
+   Derived from `wpa_supplicant` (`BSD-3-Clause`, `LICENSES/BSD-3-Clause.txt`).
+
+6. Prebuilt Release Images (`release/v1.0/`):
+   Prebuilt flash images additionally combine the open-source components above
+   with generic SoC hardware-enablement binaries and OpenIPC's source-available
+   `majestic` media streamer required to boot and drive the Fullhan `FH8632V2`
+   silicon. See `THIRD_PARTY_NOTICES.md` for complete upstream provenance,
+   pinned commits, binary patches, and license terms for every component.

@@ -124,7 +124,7 @@ static int SetSensorGain(FH_UINT32 gain)
 		ag_f = (FH_UINT8)((gain >> 3) - 0x20);
 		dg_c = 0;
 		dg_f = 0xa0;
-	} else if (gain <= 0x3f0) {
+	} else if (gain <= 0x3ff) {
 		ag_c = 3;
 		ag_f = (FH_UINT8)((gain >> 4) - 0x20);
 		dg_c = 0;
@@ -133,7 +133,7 @@ static int SetSensorGain(FH_UINT32 gain)
 		ag_c = 3;
 		ag_f = 31;
 		dg_c = 0;
-		dg_f = (FH_UINT8)(((gain - 0x3f0) >> 3) - 0x80);
+		dg_f = (FH_UINT8)(0x80u + ((gain - 0x400u) >> 3));
 	} else if (gain <= 0xfff) {
 		ag_c = 3;
 		ag_f = 31;
@@ -196,6 +196,8 @@ static int SetSensorIntt(FH_UINT32 intt)
 
 	if (lines == 0)
 		lines = 1;
+	if (lines > 0xffffu)
+		lines = 0xffffu;
 	Sensor_Write(0x3100, (FH_UINT16)((lines >> 8) & 0xff));
 	Sensor_Write(0x3101, (FH_UINT16)(lines & 0xff));
 	m_intt = lines;
@@ -207,9 +209,13 @@ static int SetSensorFrameHeight(FH_UINT32 multiple)
 	ISP_VI_ATTR_S attr;
 	FH_UINT32 height;
 
+	if (multiple == 0 || multiple > 58u)
+		return -1;
 	if (GetSensorViAttr(&attr) != 0)
 		return -1;
 	height = (FH_UINT32)attr.u16WndHeight * multiple;
+	if (height > 0xffffu)
+		height = 0xffffu;
 	Sensor_Write(0x3201, (FH_UINT16)(height & 0xff));
 	Sensor_Write(0x3200, (FH_UINT16)((height >> 8) & 0xff));
 	return 0;
@@ -223,15 +229,14 @@ static int Sensor_Isconnect(void)
 	for (i = 0; i < 2; i++) {
 		FH_UINT16 pid1, pid2;
 
-		SensorDevice_Init(candidates[i] >> 1, 2);
+		if (SensorDevice_Init(candidates[i] >> 1, 2) != 0)
+			continue;
 		pid1 = Sensor_Read(0x3000);
 		if (pid1 != MIS2008_CHIP_ID_H) {
 			SensorDevice_Close();
 			continue;
 		}
 		pid2 = Sensor_Read(0x3001);
-		printf("mis2008: pid1=%x,pid2=%x (addr=0x%02x)\n",
-		       pid1, pid2, candidates[i] >> 1);
 		SensorDevice_Close();
 		if (pid1 == MIS2008_CHIP_ID_H && pid2 == MIS2008_CHIP_ID_L) {
 			mis2008_i2c_addr = candidates[i];
@@ -258,8 +263,10 @@ static void SetSensorMipiCfg(void)
 static int Sensor_Init(void)
 {
 	SetSensorMipiCfg();
-	Sensor_Isconnect();
-	SensorDevice_Init(mis2008_i2c_addr >> 1, 2);
+	if (!Sensor_Isconnect())
+		return -1;
+	if (SensorDevice_Init(mis2008_i2c_addr >> 1, 2) != 0)
+		return -1;
 	SensorReset();
 	m_gain = 0x40;
 	m_intt = 0x1d0;
@@ -281,15 +288,15 @@ static int SetSensorFmt(int format)
 	int wnd_w;
 	int i;
 
+	wnd_w = fmt_frame_width((FH_UINT32)format);
+	if (!wnd_w)
+		return FH_ERR_ISP_NO_SUPPORT_FORMAT;
+
 	sensor_fmt = (FH_UINT32)format;
 	wdr_flag = ((FH_UINT32)format >> 16) & 1u;
 
 	if (!inited)
 		return 0;
-
-	wnd_w = fmt_frame_width((FH_UINT32)format);
-	if (!wnd_w)
-		return FH_ERR_ISP_NO_SUPPORT_FORMAT;
 
 	for (i = 0; i < n; i++) {
 		FH_UINT16 reg = Sensor_Cfg_MIS2008_MIPI_1080P30[2 * i];

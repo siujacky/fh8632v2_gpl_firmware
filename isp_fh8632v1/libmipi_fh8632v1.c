@@ -26,8 +26,11 @@ static int mipi_mm_fd = -1;
 static volatile uint32_t *pmu_base = NULL;
 static volatile uint32_t *wrap_base = NULL;
 static volatile uint32_t *csi_base = NULL;
+static void *pmu_map_base = NULL, *wrap_map_base = NULL, *csi_map_base = NULL;
+static size_t pmu_map_len = 0, wrap_map_len = 0, csi_map_len = 0;
 
-static int map_region(uint32_t phys, size_t len, volatile uint32_t **out)
+static int map_region(uint32_t phys, size_t len, volatile uint32_t **out,
+		      void **out_base, size_t *out_len)
 {
 	void *p;
 	size_t page = (size_t)sysconf(_SC_PAGESIZE);
@@ -35,7 +38,7 @@ static int map_region(uint32_t phys, size_t len, volatile uint32_t **out)
 	uint32_t off = phys - aligned;
 
 	if (mipi_mm_fd < 0) {
-		mipi_mm_fd = open("/dev/mem", O_RDWR | O_SYNC);
+		mipi_mm_fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
 		if (mipi_mm_fd < 0) {
 			perror("mipi: open(/dev/mem)");
 			return -1;
@@ -49,6 +52,8 @@ static int map_region(uint32_t phys, size_t len, volatile uint32_t **out)
 		perror("mipi: SYS_mmap2");
 		return -1;
 	}
+	*out_base = p;
+	*out_len = off + len;
 	*out = (volatile uint32_t *)((uintptr_t)p + off);
 	return 0;
 }
@@ -76,22 +81,29 @@ char *get_mipi_version(unsigned int print_en)
 	return FH_MIPI_Version(print_en);
 }
 
+int mipi_mm_close(void)
+{
+	if (pmu_map_base)  { munmap(pmu_map_base,  pmu_map_len);  pmu_map_base = NULL;  pmu_map_len = 0;  pmu_base = NULL; }
+	if (wrap_map_base) { munmap(wrap_map_base, wrap_map_len); wrap_map_base = NULL; wrap_map_len = 0; wrap_base = NULL; }
+	if (csi_map_base)  { munmap(csi_map_base,  csi_map_len);  csi_map_base = NULL;  csi_map_len = 0;  csi_base = NULL; }
+	if (mipi_mm_fd >= 0) { close(mipi_mm_fd); mipi_mm_fd = -1; }
+	return 0;
+}
+
 int mipi_mm_init(void)
 {
 	if (pmu_base && wrap_base && csi_base)
 		return 0;
-	if (map_region(PMU_PHYS_BASE, 0x100, &pmu_base) != 0)
-		return -1;
-	if (map_region(MIPI_WRAP_PHYS_BASE, 0x100, &wrap_base) != 0)
-		return -1;
-	if (map_region(MIPI_CSI_PHYS_BASE, 0x200, &csi_base) != 0)
-		return -1;
+	if (!pmu_base && map_region(PMU_PHYS_BASE, 0x100, &pmu_base, &pmu_map_base, &pmu_map_len) != 0)
+		goto fail;
+	if (!wrap_base && map_region(MIPI_WRAP_PHYS_BASE, 0x100, &wrap_base, &wrap_map_base, &wrap_map_len) != 0)
+		goto fail;
+	if (!csi_base && map_region(MIPI_CSI_PHYS_BASE, 0x200, &csi_base, &csi_map_base, &csi_map_len) != 0)
+		goto fail;
 	return 0;
-}
-
-int mipi_mm_close(void)
-{
-	return 0;
+fail:
+	mipi_mm_close();
+	return -1;
 }
 
 void mipi_init(struct mipi_conf *conf)
@@ -187,7 +199,7 @@ void mipi_init(struct mipi_conf *conf)
 	w32(wrap_base, 0x00, v);
 	w32(wrap_base, 0x04, 1u);
 
-	fprintf(stderr, "[fh8632-mipi] init ok: lanes=%u raw=%u mode=%u frq=%u pmu2c=0x%08x wrap0=0x%08x\n",
-		conf->lane_num, conf->raw_type, conf->sensor_mode,
-		conf->frq_range, r32(pmu_base, 0x2c), r32(wrap_base, 0x00));
+	fprintf(stderr, "[fh8632-mipi] init ok: lanes=%d raw=%d mode=%d frq=%d pmu2c=0x%08x wrap0=0x%08x\n",
+		(int)conf->lane_num, (int)conf->raw_type, (int)conf->sensor_mode,
+		(int)conf->frq_range, r32(pmu_base, 0x2c), r32(wrap_base, 0x00));
 }

@@ -30,10 +30,11 @@
 #define FH_IOCTL_DISABLE_PWM         _IOWR(FH_PWM_IOCTL_MAGIC, 1, uint32_t)
 #define FH_IOCTL_SET_PWM_DUTY_CYCLE  _IOWR(FH_PWM_IOCTL_MAGIC, 2, uint32_t)
 #define FH_IOCTL_GET_PWM_DUTY_CYCLE  _IOWR(FH_PWM_IOCTL_MAGIC, 3, uint32_t)
-#define FH_IOCTL_SET_PWM_ENABLE      _IOWR(FH_PWM_IOCTL_MAGIC, 5, uint32_t)
+#define FH_IOCTL_ENABLE_MUL_PWM      _IOWR(FH_PWM_IOCTL_MAGIC, 6, uint32_t)
 
 #define FH_PWM_STOPLVL_LOW           0x0u
-#define FH_PWM_STOPCTRL_AFTERFINISH  0x10u
+#define FH_PWM_STOPCTRL_AFTERFINISH  0x00u
+#define FH_PWM_STOPCTRL_ATONCE       0x10u
 
 /* 4-phase quadrature stepper channels verified from FH8632V2 dmesg + pwmv2-fullhan.ko */
 static const int k_pwm_channels[4] = { 1, 2, 4, 5 };
@@ -49,7 +50,6 @@ struct fh_pwm_config_uapi {
     unsigned int percent;
     unsigned int finish_once;
     unsigned int finish_all;
-    unsigned int shadow_enable;
 };
 
 struct fh_pwm_status_uapi {
@@ -59,13 +59,19 @@ struct fh_pwm_status_uapi {
     unsigned int error;
 };
 
+/*
+ * Exact ARM32 UP (!CONFIG_SMP) kernel layout of struct fh_pwm_chip_data (72 bytes):
+ *   id (4) + config (36) + status (16) + wait_queue_head_t wait_done (8) + 2 kernel callbacks (8).
+ */
 struct fh_pwm_chip_data_uapi {
     int id;
     struct fh_pwm_config_uapi config;
     struct fh_pwm_status_uapi status;
-    void *finishall_callback;
-    void *finishonce_callback;
+    uint32_t wait_done_pad[2];
+    uint32_t finishall_callback;
+    uint32_t finishonce_callback;
 };
+_Static_assert(sizeof(struct fh_pwm_chip_data_uapi) == 72, "pwmv2-fullhan.h 72-byte ARM32 UAPI ABI");
 
 static int64_t monotonic_ms(void) {
     struct timespec ts;
@@ -84,34 +90,50 @@ static int write_text_file(const char *path, const char *txt) {
     int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     size_t len = strlen(txt);
-    ssize_t w = write(fd, txt, len);
-    int e = errno;
+    size_t off = 0;
+    int e = 0;
+    while (off < len) {
+        ssize_t w = write(fd, txt + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            e = errno;
+            break;
+        }
+        if (w == 0) { e = EIO; break; }
+        off += (size_t)w;
+    }
     close(fd);
-    errno = e;
-    return (w == (ssize_t)len) ? 0 : -1;
+    if (off != len) { errno = e; return -1; }
+    return 0;
 }
 
 static int resolve_gpio_dir(int gpio, char *dir_out, size_t sz) {
     if (gpio < 0 || gpio > 127) { errno = EINVAL; return -1; }
     const char *root = gpio_sysfs_root();
     struct stat st;
+    int n;
 
-    snprintf(dir_out, sz, "%s/GPIO%d", root, gpio);
+    n = snprintf(dir_out, sz, "%s/GPIO%d", root, gpio);
+    if (n < 0 || (size_t)n >= sz) { errno = ENAMETOOLONG; return -1; }
     if (stat(dir_out, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
 
-    snprintf(dir_out, sz, "%s/gpio%d", root, gpio);
+    n = snprintf(dir_out, sz, "%s/gpio%d", root, gpio);
+    if (n < 0 || (size_t)n >= sz) { errno = ENAMETOOLONG; return -1; }
     if (stat(dir_out, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
 
     /* Try exporting via sysfs */
     char exp_path[192], num_str[16];
-    snprintf(exp_path, sizeof exp_path, "%s/export", root);
+    n = snprintf(exp_path, sizeof exp_path, "%s/export", root);
+    if (n < 0 || (size_t)n >= sizeof exp_path) { errno = ENAMETOOLONG; return -1; }
     snprintf(num_str, sizeof num_str, "%d", gpio);
     (void)write_text_file(exp_path, num_str);
 
-    snprintf(dir_out, sz, "%s/GPIO%d", root, gpio);
+    n = snprintf(dir_out, sz, "%s/GPIO%d", root, gpio);
+    if (n < 0 || (size_t)n >= sz) { errno = ENAMETOOLONG; return -1; }
     if (stat(dir_out, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
 
-    snprintf(dir_out, sz, "%s/gpio%d", root, gpio);
+    n = snprintf(dir_out, sz, "%s/gpio%d", root, gpio);
+    if (n < 0 || (size_t)n >= sz) { errno = ENAMETOOLONG; return -1; }
     if (stat(dir_out, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
 
     errno = ENOENT;
@@ -122,11 +144,13 @@ int fh8632_gpio_write(int gpio, int val) {
     char dir[192], path[224];
     if (resolve_gpio_dir(gpio, dir, sizeof dir) != 0) return -1;
 
-    snprintf(path, sizeof path, "%s/direction", dir);
+    int n = snprintf(path, sizeof path, "%s/direction", dir);
+    if (n < 0 || (size_t)n >= sizeof path) { errno = ENAMETOOLONG; return -1; }
     if (write_text_file(path, val ? "high" : "low") != 0) {
         if (write_text_file(path, "out") != 0) return -1;
     }
-    snprintf(path, sizeof path, "%s/value", dir);
+    n = snprintf(path, sizeof path, "%s/value", dir);
+    if (n < 0 || (size_t)n >= sizeof path) { errno = ENAMETOOLONG; return -1; }
     return write_text_file(path, val ? "1" : "0");
 }
 
@@ -135,11 +159,15 @@ int fh8632_gpio_read(int gpio, int *val_out) {
     char dir[192], path[224];
     if (resolve_gpio_dir(gpio, dir, sizeof dir) != 0) return -1;
 
-    snprintf(path, sizeof path, "%s/value", dir);
+    int n = snprintf(path, sizeof path, "%s/value", dir);
+    if (n < 0 || (size_t)n >= sizeof path) { errno = ENAMETOOLONG; return -1; }
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     char buf[16];
-    ssize_t r = read(fd, buf, sizeof buf - 1);
+    ssize_t r;
+    do {
+        r = read(fd, buf, sizeof buf - 1);
+    } while (r < 0 && errno == EINTR);
     int e = errno;
     close(fd);
     errno = e;
@@ -158,8 +186,8 @@ int fh8632_ircut_set(int night_mode) {
         if (fh8632_gpio_write(FH8632_GPIO_IRCUT_A, 0) != 0) rc = -1;
         if (fh8632_gpio_write(FH8632_GPIO_IRCUT_B, 1) != 0) rc = -1;
     }
-    struct timespec ts = { 0, 120 * 1000 * 1000L };
-    nanosleep(&ts, NULL);
+    struct timespec req = { 0, 120 * 1000 * 1000L }, rem = { 0, 0 };
+    while (nanosleep(&req, &rem) < 0 && errno == EINTR) req = rem;
     (void)fh8632_gpio_write(FH8632_GPIO_IRCUT_A, 0);
     (void)fh8632_gpio_write(FH8632_GPIO_IRCUT_B, 0);
     return rc;
@@ -196,7 +224,6 @@ static struct stepper_axis g_axes[2] = {
     { .min_lim = STEP_UNLIM_MIN, .max_lim = STEP_UNLIM_MAX }
 };
 static int g_pwm_fd = -1;
-static int g_pwm_probed = 0;
 
 static int use_mock_hw(void) {
     const char *m = getenv("FH8632_HW_MOCK");
@@ -207,8 +234,6 @@ static int use_mock_hw(void) {
 static int ensure_pwm_fd(void) {
     if (use_mock_hw()) return -1;
     if (g_pwm_fd >= 0) return g_pwm_fd;
-    if (g_pwm_probed) return -1;
-    g_pwm_probed = 1;
     g_pwm_fd = open(FH_PWM_DEV_PATH, O_RDWR | O_CLOEXEC);
     return g_pwm_fd;
 }
@@ -217,10 +242,13 @@ static void hw_pwm_stop(void) {
     int fd = ensure_pwm_fd();
     if (fd < 0) return;
     uint32_t mask = 0;
-    (void)ioctl(fd, FH_IOCTL_SET_PWM_ENABLE, &mask);
+    (void)ioctl(fd, FH_IOCTL_ENABLE_MUL_PWM, &mask);
     for (int i = 0; i < 4; i++) {
-        uint32_t ch = (uint32_t)k_pwm_channels[i];
-        (void)ioctl(fd, FH_IOCTL_DISABLE_PWM, &ch);
+        struct fh_pwm_chip_data_uapi d;
+        memset(&d, 0, sizeof d);
+        d.id = k_pwm_channels[i];
+        d.config.stop = FH_PWM_STOPCTRL_ATONCE | FH_PWM_STOPLVL_LOW;
+        (void)ioctl(fd, FH_IOCTL_DISABLE_PWM, &d);
     }
 }
 
@@ -234,7 +262,7 @@ static int ptz_mux_gpio(void) {
 }
 
 /* Program Fullhan 4-phase quadrature stepper burst on PWM 1,2,4,5 (non-blocking) */
-static void hw_pwm_start(int axis_idx, long steps, unsigned period_us) {
+static void hw_pwm_start(int axis_idx, int64_t steps, unsigned period_us) {
     int fd = ensure_pwm_fd();
     if (fd < 0 || steps == 0) return;
 
@@ -242,9 +270,11 @@ static void hw_pwm_start(int axis_idx, long steps, unsigned period_us) {
     (void)fh8632_gpio_write(ptz_mux_gpio(), axis_idx == 0 ? 1 : 0);
 
     int forward = steps > 0;
-    unsigned long abs_steps = (unsigned long)(steps > 0 ? steps : -steps);
-    unsigned int cycles = (unsigned int)((abs_steps + 3UL) / 4UL);
-    if (cycles == 0) cycles = 1;
+    uint64_t abs_steps = (steps > 0) ? (uint64_t)steps : (uint64_t)(-steps);
+    uint64_t cycles64 = (abs_steps + 3ULL) / 4ULL;
+    if (cycles64 == 0) cycles64 = 1;
+    if (cycles64 > 0x00FFFFFFULL) cycles64 = 0x00FFFFFFULL;
+    unsigned int cycles = (unsigned int)cycles64;
 
     /* Full 4-step electrical cycle period = 4 * step_period_us */
     unsigned int period_ns = period_us * 4000u;
@@ -265,7 +295,7 @@ static void hw_pwm_start(int axis_idx, long steps, unsigned period_us) {
     }
 
     uint32_t mask = FH_PWM_STEPPER_MASK;
-    (void)ioctl(fd, FH_IOCTL_SET_PWM_ENABLE, &mask);
+    (void)ioctl(fd, FH_IOCTL_ENABLE_MUL_PWM, &mask);
 }
 
 static int hw_pwm_is_busy(void) {
@@ -278,9 +308,10 @@ static int hw_pwm_is_busy(void) {
     return d.status.busy ? 1 : 0;
 }
 
-static int64_t calc_duration_ms(long abs_steps, unsigned period_us) {
+static int64_t calc_duration_ms(uint64_t abs_steps, unsigned period_us) {
     const char *scale = getenv("FH8632_MOCK_SPEEDUP");
     int div = (scale && atoi(scale) > 1) ? atoi(scale) : 1;
+    if (abs_steps > 10000000ULL) abs_steps = 10000000ULL;
     int64_t us = (int64_t)abs_steps * (int64_t)period_us;
     int64_t ms = (us + 999LL) / 1000LL;
     if (div > 1) ms /= div;
@@ -300,8 +331,8 @@ static long clamp_to_limits(const struct stepper_axis *a, long long target) {
 
 static void start_axis_now(int idx, int64_t now) {
     struct stepper_axis *a = &g_axes[idx];
-    long target = clamp_to_limits(a, (long long)a->pos + a->pending_steps);
-    long delta = target - a->pos;
+    long target = clamp_to_limits(a, (long long)a->pos + (long long)a->pending_steps);
+    int64_t delta = (int64_t)target - (int64_t)a->pos;
     a->queued = 0;
     a->pending_steps = 0;
     if (delta == 0) {
@@ -309,10 +340,11 @@ static void start_axis_now(int idx, int64_t now) {
         a->active_hw = 0;
         return;
     }
+    uint64_t abs_delta = (delta > 0) ? (uint64_t)delta : (uint64_t)(-delta);
     a->start_pos  = a->pos;
     a->target_pos = target;
     a->start_ms   = now;
-    a->end_ms     = now + calc_duration_ms(delta > 0 ? delta : -delta, a->period_us);
+    a->end_ms     = now + calc_duration_ms(abs_delta, a->period_us);
     a->moving     = 1;
     a->active_hw  = 1;
     hw_pwm_start(idx, delta, a->period_us);
@@ -338,8 +370,9 @@ static void stepper_poll(int64_t now) {
             a->moving    = 0;
             a->active_hw = 0;
         } else if (dur > 0) {
-            long delta = a->target_pos - a->start_pos;
-            a->pos = a->start_pos + (long)((int64_t)delta * el / dur);
+            int64_t delta = (int64_t)a->target_pos - (int64_t)a->start_pos;
+            int64_t cur = (int64_t)a->start_pos + (delta * el / dur);
+            a->pos = clamp_to_limits(a, (long long)cur);
         }
     }
 
@@ -364,7 +397,6 @@ static int dev_to_axis(const char *dev) {
 void fh8632_stepper_reset(void) {
     hw_pwm_stop();
     if (g_pwm_fd >= 0) { close(g_pwm_fd); g_pwm_fd = -1; }
-    g_pwm_probed = 0;
     memset(g_axes, 0, sizeof g_axes);
     for (int i = 0; i < 2; i++) {
         g_axes[i].min_lim = STEP_UNLIM_MIN;
@@ -414,12 +446,18 @@ int fh8632_stepper_write(const char *dev, const char *cmd) {
         a->queued = 0;
         a->moving = 0;
 
-        long target = clamp_to_limits(a, (long long)a->pos + steps);
-        long delta = target - a->pos;
-        if (delta == 0) return 1;
+        long target = clamp_to_limits(a, (long long)a->pos + (long long)steps);
+        int64_t delta64 = (int64_t)target - (int64_t)a->pos;
+        if (delta64 == 0) {
+            if (g_axes[other].queued && !g_axes[other].active_hw)
+                start_axis_now(other, now);
+            return 1;
+        }
+        if (delta64 > STEP_UNLIM_MAX) delta64 = STEP_UNLIM_MAX;
+        if (delta64 < -STEP_UNLIM_MAX) delta64 = -STEP_UNLIM_MAX;
 
         a->period_us     = period_us;
-        a->pending_steps = delta;
+        a->pending_steps = (long)delta64;
 
         if (g_axes[other].active_hw) {
             /* Hardware PWM/mux busy with the other axis: queue non-blocking */
@@ -504,7 +542,13 @@ int fh8632_fetch_majestic_jpeg(uint8_t *buf, size_t max_sz, size_t *out_len, int
     int port = (port_s && port_s[0]) ? atoi(port_s) : 8080;
     if (port <= 0 || port > 65535) port = 8080;
     const char *path = getenv("FH8632_SNAP_PATH");
-    if (!path || path[0] != '/') path = "/image.jpg";
+    if (!path || path[0] != '/') {
+        path = "/image.jpg";
+    } else {
+        for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+            if (*p <= 0x20u || *p >= 0x7fu) return -1;
+        }
+    }
 
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof sa);
@@ -572,9 +616,11 @@ int fh8632_fetch_majestic_jpeg(uint8_t *buf, size_t max_sz, size_t *out_len, int
             char *sep = strstr(hdr, "\r\n\r\n");
             if (!sep) continue;
 
-            /* Validate HTTP/1.x 200 status */
+            /* Validate HTTP/1.x 200 status strictly within the first status line */
             if (strncmp(hdr, "HTTP/1.", 7) != 0) { close(fd); return -1; }
-            const char *sp = strchr(hdr, ' ');
+            const char *eol = strstr(hdr, "\r\n");
+            if (!eol) { close(fd); return -1; }
+            const char *sp = memchr(hdr, ' ', (size_t)(eol - hdr));
             if (!sp || atoi(sp + 1) != 200) { close(fd); return -1; }
 
             hdr_done = 1;
@@ -606,8 +652,14 @@ int fh8632_fetch_majestic_jpeg(uint8_t *buf, size_t max_sz, size_t *out_len, int
     }
     close(fd);
 
-    /* Validate JPEG SOI marker (0xFF 0xD8) */
+    /* Validate JPEG SOI (0xFF 0xD8) and EOI (0xFF 0xD9 within trailing 16 bytes) */
     if (body_n < 4 || buf[0] != 0xFF || buf[1] != 0xD8) return -1;
+    int has_eoi = 0;
+    size_t tail_start = (body_n > 16) ? (body_n - 16) : 2;
+    for (size_t i = tail_start; i + 1 < body_n; i++) {
+        if (buf[i] == 0xFF && buf[i + 1] == 0xD9) { has_eoi = 1; break; }
+    }
+    if (!has_eoi) return -1;
     *out_len = body_n;
     return 0;
 }

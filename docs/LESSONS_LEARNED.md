@@ -6,7 +6,7 @@ This retrospective documents the **12 real-silicon hardware and software pitfall
 
 ## Lesson 1: FH8833 / FH8632V2 UART Clock Divisor (`30 MHz` vs `16.67 MHz`)
 
-- **Symptom:** Booting a kernel compiled from OpenIPC's `fh885x-v100` Linux `3.0.8` tree produced garbled serial output immediately after `Uncompressing Linux... done, booting the kernel.`
+- **Symptom:** Booting a kernel compiled from OpenIPC's `fullhan-fh8852v100` Linux `3.0.8` tree produced garbled serial output immediately after `Uncompressing Linux... done, booting the kernel.`
 - **Root Cause:** `drivers/tty/serial/fh_serial.h` hardcodes `UART_CLOCK_FREQ (16666667)` for FH8852/FH8856 (`15–16.67 MHz` APB UART clock), whereas `FH8833` / `FH8632V2` feeds UART0 with a **`30 MHz`** clock (`BAUDRATE_115200` divisor is off by ~1.8×).
 - **Fix:** Guarded `UART_CLOCK_FREQ` with `#ifdef CONFIG_ARCH_FH8833` → `(30000000)` in `patches/linux/0001-fh8833-uart-30mhz-and-xm25qh64c-spi-nor.patch`.
 - **Takeaway:** Always verify `UART_CLOCK_FREQ` when porting between Fullhan FH885x and FH8833/FH8632 silicon families.
@@ -49,9 +49,9 @@ This retrospective documents the **12 real-silicon hardware and software pitfall
 - **Symptom:** First live `1920×1080` snapshots streamed reliably at 20 fps, but the entire frame was heavily tinted red/magenta with washed-out contrast.
 - **Root Cause (4 compounding ISP v1 register details):**
   1. **Hardware BLC unconfigured:** `ISPP+0x094` & `ISPP+0x098` needed `0x00100010` black-level clamp.
-  2. **WB gain register slot swap (`Tab_FmtCc2Ch`):** For `MIS2008`'s **`GRBG`** Bayer order (`bayer=3`), `ISPF+0x638` packs **`[R << 16 | Gr]`** and `ISPF+0x63C` packs **`[Gb << 16 | B]`** (swapped vs RGGB!). Writing RGGB gain slots amplified Red and starved Green/Blue.
+  2. **WB gain register slot swap (`Tab_FmtCc2Ch`):** For `MIS2008`'s **`GRBG`** Bayer order (`bayer=1` in Fullhan ISP v1), `ISPF+0x638` packs **`[R << 16 | Gr]`** and `ISPF+0x63C` packs **`[Gb << 16 | B]`** (swapped vs RGGB!). Writing RGGB gain slots amplified Red and starved Green/Blue.
   3. **`ISPF+0x610` bit 8:** Leaving bit 8 set bypassed/corrupted the WB+CCM+Gamma pipeline; clearing bit 8 (`ISPF+0x610 = 0x06FFA028`) cleanly enables WB + CCM + RGB Gamma + YNR 2D denoise.
-  4. **Linear output without sRGB Gamma:** Programming a clean-room 160-node IEC 61966-2-1 sRGB 2.2 Gamma LUT into `ISPF+0x9000..0x95FF` + `AWB0`-metered `U28.4` Auto-Exposure produced crisp, neutral true-color `1920×1080` frames (neutral grey patch measured `RGB [123.0, 121.2, 120.7]`).
+  4. **Linear output without sRGB Gamma:** Programming a clean-room 160-node IEC 61966-2-1 sRGB 2.2 Gamma LUT into `ISPF+0x9000..0x95FF` + `AWB0`-metered Auto-Exposure (`U28.4` integration time up to `1110` lines + `U10.6` sensor gain `0x40..0x800`) produced crisp, neutral true-color `1920×1080` frames (neutral grey patch measured `RGB [123.0, 121.2, 120.7]`).
 - **Fix:** Implemented all 4 stages in [`isp_fh8632v1/libisp_fh8632v1.c`](../isp_fh8632v1/libisp_fh8632v1.c).
 
 ---
@@ -75,16 +75,16 @@ This retrospective documents the **12 real-silicon hardware and software pitfall
 ## Lesson 8: Web UI & Backend Hardware Alignment (Swann → FH8632V2)
 
 - **Symptom:** Porting Fuss-Cam directly from `SWIFI-SE3KPT` left mismatched UI affordances (`4:3` `2304×1728` / `960×720` aspect ratio, broken `/stream=1` URL regex, `Video app: NOT running`, Swann-only `VF` / `Raw Open-ISP` / `A/B OTA` tabs, and blank stepper telemetry).
-- **Fix:** Updated [`fuss_adapter/apply_fh8632_patch.py`](../fuss_adapter/apply_fh8632_patch.py) (idempotent patcher keeping upstream `cctv-1-fuss-cam` 100% unmodified) to set `16:9` (`1920×1080` HD / `640×360` SD), exact `/stream=0` & `/stream=1` RTSP URLs, live `majestic` detection, live FH8632 stepper telemetry in `/api/debug`, `"platform": "fh8632v2-openipc"`, and hide Swann-only controls. Verified with `212/212` `onvifd` unit tests.
+- **Fix:** Updated [`fuss_adapter/apply_fh8632_patch.py`](../fuss_adapter/apply_fh8632_patch.py) (surgical staging patcher keeping the upstream Fuss-Cam checkout 100% unmodified) to set `16:9` (`1920×1080` HD / `640×360` SD), exact `/stream=0` & `/stream=1` RTSP URLs, live `majestic` detection, live FH8632 stepper telemetry in `/api/debug`, `"platform": "fh8632v2-openipc"`, and hide Swann-only controls. Verified with `212/212` `onvifd` unit tests.
 
 ---
 
 ## Lesson 9: Hardware Watchdog Device Naming (`/dev/watchdog` vs `/dev/watchdog0`) & Unexpected Close
 
 - **Symptom:** Even though `CONFIG_FH_WATCHDOG=y` (Synopsys DesignWare `fh_wdt.0`) was compiled into the kernel and active at `/dev/watchdog`, the Web UI showed **`Watchdog: not available (No such file or directory)`**.
-- **Root Cause:** `onvifd` opens `/dev/watchdog0`, whereas Fullhan's `fh_wdt.c` registers `/dev/watchdog` (`misc 10, 130`), and our initial `S34fh8632_hw` symlink was reversed (`watchdog0 -> watchdog`).
+- **Root Cause:** `onvifd` opens `/dev/watchdog0`, whereas Fullhan's `fh_wdt.c` registers `/dev/watchdog` (`misc 10, 130`), and our initial `S34fh8632_hw` symlink had target and link swapped (`ln -s /dev/watchdog0 /dev/watchdog` instead of `ln -s /dev/watchdog /dev/watchdog0`).
 - **Important Hardware Behavior (`fh_wdt.c`):** Once opened, DesignWare WDT cannot be disabled in hardware, and `fh_wdt_release()` calls `del_timer(&fh_wdt.timer)` immediately on unexpected close without magic `'V'`, causing a hard SoC reset in ~2–4 s. Without a clean `SIGTERM` magic-close handler, running `reboot` causes `fh_wdt` to hard-reset the SoC mid-shutdown before `rcK` and JFFS2 flush can finish. Additionally, because this board revision hardwires `SSV6006C` to 3.3 V with no power-cycle GPIO (`port_wifi_pwr=255` in stock `cpld_periph.ko`), a software-only warm `reboot` after `ssv6x5x-sw.bin` has been loaded into `SSV6006C` SRAM can leave `usb 1-1` unresponsive on EP0 until a cold power-cycle (even after `jump_to_rom()`; full `HAL_DETACH_USB_HCI` + `SET_RG_REBOOT(1)` teardown is tracked as a future enhancement).
-- **Fix:** (1) Bidirectional `/dev/watchdog0 <-> /dev/watchdog` symlink in [`rootfs_overlay/etc/init.d/S34fh8632_hw`](../rootfs_overlay/etc/init.d/S34fh8632_hw); (2) clean `SIGTERM` + pre-reboot magic-close (`'V'`) disarm in `onvifd` under `FH8632_BOARD` (crashes, hangs, `SIGKILL`, and 10-minute RTSP starvation never write `'V'` and still hard-reset the SoC); and (3) `register_reboot_notifier()` in `ssv6x5x` (`hwif/usb/usb.c`) calling `jump_to_rom()`. Verified live (`[wdt] set topval: 5`, `armed, 60 s timeout, fed every 5 s`, stable past 37 min uptime, zero `unexpected close` on clean `reboot`).
+- **Fix:** (1) Symlink `/dev/watchdog0 -> /dev/watchdog` in [`rootfs_overlay/etc/init.d/S34fh8632_hw`](../rootfs_overlay/etc/init.d/S34fh8632_hw) (or the reverse fallback if only `/dev/watchdog0` exists); (2) clean `SIGTERM`/`SIGINT` (`sigaction` without `SA_RESTART`) + pre-reboot magic-close (`'V'`) disarm in `onvifd` under `FH8632_BOARD` (crashes, hangs, `SIGKILL`, and 10-minute RTSP starvation never write `'V'` and still hard-reset the SoC); and (3) `register_reboot_notifier()` in `ssv6x5x` (`hwif/usb/usb.c`) calling `jump_to_rom()` safely on reboot while clearing `jump_to_rom`/`usb_param` before `sc` teardown on unload. Verified live (`[wdt] set topval: 5`, `armed, 60 s timeout, fed every 5 s`, stable past 37 min uptime, zero `unexpected close` on clean `reboot`).
 
 ---
 
@@ -113,7 +113,7 @@ This was caught **only** by live-testing fresh-boot AP setup mode (`CCTV-Setup-X
 
 ---
 
-## Lesson 12: GCC 13 Cross-Compilation of Linux `3.0.8` & Pristine Upstream Trees
+## Lesson 12: GCC 13/15 Cross-Compilation of Linux `3.0.8` & Pristine Upstream Trees
 
-- **Symptom:** Building Linux `3.0.8` (released 2011) with Buildroot GCC `13.3.0` fails immediately on missing `include/linux/compiler-gcc13.h`, `unifdef.c` C23 `constexpr` keyword collision, and `scripts/mkcompile_h`.
-- **Fix:** Preserved all 5 minimal build compatibility patches in `patches/linux/0010–0014*.patch`, and kept upstream `C:\cctv-1-fuss-cam` completely unmodified by staging every Fuss-Cam modification through an idempotent Python patcher (`fuss_adapter/apply_fh8632_patch.py`).
+- **Symptom:** Building Linux `3.0.8` (released 2011) with Buildroot cross-GCC `13.3.0` on a modern host with **host GCC 15** fails immediately on missing `include/linux/compiler-gcc13.h`, host `scripts/unifdef.c` C23 `constexpr` keyword collision, and `scripts/mkcompile_h`.
+- **Fix:** Preserved all 5 minimal build compatibility patches in `patches/linux/0010–0014*.patch`, and kept the upstream Fuss-Cam checkout completely unmodified by staging every Fuss-Cam modification through a surgical Python staging patcher (`fuss_adapter/apply_fh8632_patch.py`).

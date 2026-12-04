@@ -3,23 +3,31 @@
 # build_openipc_image.sh - Reproducible OpenIPC fh8833v100 + Fuss-Cam v1.0 firmware image builder
 # for Xiaoyi Fullhan FH8632V2 (MIS2008 MIPI + SSV6006C USB Wi-Fi + PTZ PWM1/2/4/5).
 #
-# Outputs (under C:\fh8632v2\openipc_fuss\out\):
+# Outputs (under $OUT_DIR):
 #   uImage.fh8833v100                        OpenIPC Linux 3.0.8 kernel (<= 2,048 KiB mtd3 budget)
 #   rootfs.openipc-fuss-fh8632v2.squashfs    Reproducible XZ SquashFS rootfs (<= 4,096 KiB mtd4 budget)
 #   rootfs.openipc-fuss-fh8632v2.ext2        Zero-flash-risk ext2 rootfs image for microSD partition 2
 #   sd_boot_kit/                             Zero-flash U-Boot microSD bring-up kit + SHA256SUMS.txt
 set -euo pipefail
 
-BASE_ROOTFS="/home/dell/openipc_test/rootfs_ext"
-LINUX_DIR="/home/dell/fh8632_openipc/linux"
-SSV_DIR="/home/dell/fh8632_openipc/ssv6006c_paolo_build"
-STOCK_EXT="/home/dell/fh8632v2_ext"
-WIN_ROOT="/mnt/c/fh8632v2/openipc_fuss"
-FUSS_REPO="/mnt/c/cctv-1-fuss-cam"
-OVERLAY="$WIN_ROOT/rootfs_overlay"
-BIN_DIR="$WIN_ROOT/out/bin"
-OUT_DIR="$WIN_ROOT/out"
-WORK="/home/dell/fh8632_openipc/image_work"
+BASE_ROOTFS="${BASE_ROOTFS:-$HOME/openipc_test/rootfs_ext}"
+LINUX_DIR="${LINUX_DIR:-$HOME/fh8632_openipc/linux}"
+SSV_DIR="${SSV_DIR:-$HOME/fh8632_openipc/ssv6006c_paolo_build}"
+STOCK_EXT="${STOCK_EXT:-$HOME/fh8632v2_ext}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+WIN_ROOT="${WIN_ROOT:-$REPO_ROOT}"
+FUSS_REPO="${FUSS_REPO:-$HOME/cctv-1-fuss-cam}"
+OVERLAY="${OVERLAY:-$WIN_ROOT/rootfs_overlay}"
+BIN_DIR="${BIN_DIR:-$WIN_ROOT/out/bin}"
+OUT_DIR="${OUT_DIR:-$WIN_ROOT/out}"
+WORK="${WORK:-$HOME/fh8632_openipc/image_work}"
+STRIP="${STRIP:-$HOME/fh8632_openipc/toolchain/bin/arm-openipc-linux-musleabi-strip}"
+
+require_grep() {
+  local pat="$1" file="$2" label="$3"
+  grep -qE -- "$pat" "$file" || { echo "ERROR: expected edit [$label] did not take effect in $file"; exit 1; }
+}
 
 MAX_KERNEL=$((2048 * 1024))   # mtd3 = 0x200000 = 2,097,152 bytes
 MAX_ROOTFS=$((4096 * 1024))   # mtd4 = 0x400000 = 4,194,304 bytes
@@ -116,7 +124,7 @@ assemble_rootfs() {
   install -m 644 "$LINUX_DIR/net/mac80211/mac80211.ko" "$R/lib/modules/3.0.8/kernel/net/mac80211/mac80211.ko"
   install -m 644 "$SSV_DIR/ssv6x5x.ko" "$R/lib/modules/3.0.8/extra/ssv6x5x.ko"
   # Strip debug symbols from cfg80211/mac80211 for flash savings while preserving relocation symbols
-  /home/dell/fh8632_openipc/toolchain/bin/arm-openipc-linux-musleabi-strip --strip-unneeded \
+  "$STRIP" --strip-unneeded \
     "$R/lib/modules/3.0.8/kernel/net/wireless/cfg80211.ko" \
     "$R/lib/modules/3.0.8/kernel/net/mac80211/mac80211.ko"
 
@@ -155,7 +163,7 @@ open(ko, "wb").write(data)
 PYEOF
 
   # Regenerate modules.dep for BusyBox modprobe
-  /sbin/depmod -b "$R" 3.0.8 2>/dev/null || {
+  /sbin/depmod -b "$R" 3.0.8 || {
     echo "ERROR: depmod failed"; exit 1;
   }
 
@@ -177,6 +185,10 @@ PYEOF
   sed -i 's|  ifconfig $IF 0.0.0.0 2>/dev/null|  ifconfig $IF down 2>/dev/null; sleep 1; ifconfig $IF 0.0.0.0 up 2>/dev/null; sleep 1|' "$R/etc/init.d/S99network"
   sed -i 's|ctrl_interface=/var/run/wpa_supplicant\\nnetwork={|ctrl_interface=/var/run/wpa_supplicant\\nap_scan=2\\nnetwork={|' "$R/etc/init.d/S99network"
   sed -i "s|grep -v '\^ctrl_interface='|grep -vE '^(ctrl_interface\|update_config)='|" "$R/etc/init.d/S99network"
+  require_grep 'while \[ \$w -lt 20 \]' "$R/etc/init.d/S99network" "S99network smart wlan0 wait"
+  require_grep 'ifconfig \$IF down 2>/dev/null; sleep 1; ifconfig \$IF 0\.0\.0\.0 up; sleep 1' "$R/etc/init.d/S99network" "S99network AP->STA reset"
+  require_grep 'ap_scan=2' "$R/etc/init.d/S99network" "S99network ap_scan=2"
+  require_grep 'update_config' "$R/etc/init.d/S99network" "S99network strip update_config"
   chmod 755 "$R/etc/init.d/S99network"
   tr -d '\r' < "$FUSS_REPO/sdimage/overlay/etc/udhcpc-lan.script" > "$R/etc/udhcpc-lan.script"
   chmod 755 "$R/etc/udhcpc-lan.script"
@@ -195,9 +207,12 @@ PYEOF
   # and write /run/majestic.pid when running
   sed -i '2a export SENSOR=mis2008_mipi\ngrep -qw nomedia /proc/cmdline 2>/dev/null && exit 0' "$R/etc/init.d/S95majestic"
   sed -i 's|start-stop-daemon -S -q -x "$DAEMON_PATH" -a "$DAEMON" -- $DAEMON_ARGS|start-stop-daemon -S -q -m -p /run/majestic.pid -x "$DAEMON_PATH" -a "$DAEMON" -- $DAEMON_ARGS|' "$R/etc/init.d/S95majestic"
+  require_grep '^export SENSOR=mis2008_mipi$' "$R/etc/init.d/S95majestic" "S95majestic SENSOR export"
+  require_grep '-m -p /run/majestic\.pid' "$R/etc/init.d/S95majestic" "S95majestic pidfile"
 
   # Fix root login shell (OpenIPC base sets /usr/sbin/openipc-claim which we stripped)
   sed -i 's|^root:x:0:0:root:/root:/usr/sbin/openipc-claim$|root:x:0:0:root:/root:/bin/sh|' "$R/etc/passwd"
+  require_grep '^root:x:0:0:root:/root:/bin/sh$' "$R/etc/passwd" "root login shell"
   # Ensure nobody (65534) exists in rootfs /etc/passwd and /etc/group
   grep -q '^nobody:' "$R/etc/passwd" || echo 'nobody:x:65534:65534:nobody:/:/bin/false' >> "$R/etc/passwd"
   grep -q '^nobody:' "$R/etc/group"  || echo 'nobody:x:65534:' >> "$R/etc/group"
@@ -220,13 +235,15 @@ assemble_rootfs "$WORK/r2"
 echo "== 3. Running inline rootfs integrity & script lint checks"
 R="$WORK/r1"
 # Every .ko must match kernel vermagic 3.0.8 mod_unload ARMv6
-for ko in $(find "$R/lib/modules/3.0.8" -name '*.ko' | sort); do
+KO_CNT=0
+while IFS= read -r -d '' ko; do
   vm=$(/sbin/modinfo -F vermagic "$ko" | tr -d ' \n')
   if [ "$vm" != "3.0.8mod_unloadARMv6" ]; then
     echo "ERROR: vermagic mismatch on $ko: [$vm]"; exit 1
   fi
-done
-echo "   PASS: all $(find "$R/lib/modules/3.0.8" -name '*.ko' | wc -l) kernel modules match vermagic '3.0.8 mod_unload ARMv6'"
+  KO_CNT=$((KO_CNT + 1))
+done < <(find "$R/lib/modules/3.0.8" -name '*.ko' -print0 | sort -z)
+echo "   PASS: all $KO_CNT kernel modules match vermagic '3.0.8 mod_unload ARMv6'"
 
 # Every init script and helper script must pass OpenIPC BusyBox ash -n and contain 0 CR bytes
 for shf in "$R/etc/init.d/"S* "$R/etc/udhcpc-lan.script" "$R/usr/bin/load_fullhan" "$R/init"; do
@@ -237,7 +254,10 @@ done
 echo "   PASS: all init scripts + load_fullhan + /init pass OpenIPC BusyBox sh -n (0 CRLF)"
 
 # Zero Xiaoyi vendor cloud/P2P binaries anywhere in rootfs
-if find "$R" \( -iname '*p2p_tnp*' -o -iname '*xiaoyi*' -o -iname '*yitechnology*' -o -name 'rmm' -o -name 'cloud' -o -name 'mp4record' -o -name 'dispatch' -o -name 'watch_process' -o -name 'ipc_multicast' \) | grep -q .; then
+if find "$R" \( -iname '*p2p_tnp*' -o -iname '*xiaoyi*' -o -iname '*yitechnology*' \
+  -o -name 'rmm' -o -name 'cloud' -o -name 'mp4record' -o -name 'dispatch' \
+  -o -name 'watch_process' -o -name 'ipc_multicast' -o -name 'oss' \
+  -o -name 'fserver' -o -name 'tserver' -o -name 'inetd' \) | grep -q .; then
   echo "ERROR: Xiaoyi vendor artifact found in OpenIPC rootfs!"; exit 1
 fi
 echo "   PASS: zero Xiaoyi vendor binaries present in rootfs"
@@ -306,29 +326,30 @@ cat > "$OUT_DIR/sd_boot_kit/boot_uboot_commands.txt" <<'EOF'
 #    - Partition 2 (ext2,  >= 32 MiB):   dd if=rootfs.openipc-fuss-fh8632v2.ext2 of=/dev/sdX2 bs=1M
 #      (Optional pre-seeded Wi-Fi: mount p2 and create /mnt/persist/cctv/wpa.conf)
 #
-# 2. Connect UART COM52 @ 115200 8N1, power on camera, hit Ctrl-C / Enter to enter U-Boot prompt.
+# 2. Connect UART0 @ 115200 8N1, power on camera, hold 'E' (stock Xiaoyi abort key) to enter U-Boot prompt.
 #
 # 3. Run these U-Boot commands (ZERO flash writes!):
 mmcinfo
 fatload mmc 0 0xA1000000 uImage.fh8833v100
-setenv bootargs console=ttyS0,115200 mem=36M root=/dev/mmcblk0p2 rootfstype=ext2 rw rootwait init=/init mtdparts=spi_flash:64k(bootstrap),64k(uboot-env),256k(uboot),2816k(kernel),3840k(rootfs),1024k(rootfs_data),64k(mfc),64k(conf)
+setenv bootargs console=ttyS0,115200 mem=36M root=/dev/mmcblk0p2 rootfstype=ext2 rw rootwait init=/sbin/init mtdparts=spi_flash:64k(bootstrap),64k(uboot-env),256k(uboot),2048k(kernel),4096k(rootfs),1536k(rootfs_data),64k(mfc),64k(conf)
 bootm 0xA1000000
 #
 #    (Alternative if 1080p ISP needs more VMM pool: change mem=36M to mem=32M or mem=29M;
 #     /usr/bin/load_fullhan automatically computes a non-overlapping VMM pool!)
 #
 # 4. On-camera bring-up checks once booted to console:
-#    - dmesg | grep -E "ssv|wlan0|mis2008|vmm|rtvbus"
+#    - dmesg | grep -E "ssv|wlan0|mis2008|vmm|rtvbus|fh_wdt"
 #    - ip addr show wlan0
 #    - ps | grep -E "majestic|onvifd|cctv-"
 #    - fh8632-ctl ptz pan 200 1500
 #    - fh8632-ctl snap /tmp/test.jpg && ls -lh /tmp/test.jpg
 #    - Open http://<camera-ip>/ and https://<camera-ip>/ and http://<camera-ip>/docs
 #
-# 5. STAGE 3 PERMANENT FLASH (ONLY AFTER FULL LIVE SD SOAK & EXPLICIT APPROVAL!):
-#    NEVER overwrite mtd0 (bootstrap), mtd1 (uboot-env), mtd2 (uboot), mtd6 (mfc), mtd7 (conf)!
-#    Write ONLY mtd3 (kernel <= 2,816 KiB) and mtd4 (rootfs <= 3,840 KiB), then update bootargs
-#    with root=/dev/mtdblock4 rootfstype=squashfs init=/init.
+# 5. PERMANENT FLASH:
+#    Use one_fh8632.bin (built by tools/build_one_fh8632.py) on FAT32 microSD partition 1
+#    for automatic stock U-Boot flashing of 0x000000..0x7DFFFF (mtd0..mtd5), leaving factory
+#    mtd6 (mfc) and mtd7 (conf) at 0x7E0000..0x7FFFFF completely untouched.
+#    Flash partition budgets: mtd3 kernel <= 2,048 KiB (0x200000), mtd4 rootfs <= 4,096 KiB (0x400000).
 EOF
 
 (cd "$OUT_DIR" && sha256sum uImage.fh8833v100 rootfs.openipc-fuss-fh8632v2.squashfs rootfs.openipc-fuss-fh8632v2.ext2 | tee SHA256SUMS.txt)

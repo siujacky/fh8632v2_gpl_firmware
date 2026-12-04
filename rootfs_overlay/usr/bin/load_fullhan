@@ -1,15 +1,18 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0
-# load_fullhan - OpenIPC fh8833v100 / FH8632V2 media module loader with safe DDR partitioning
-# and verbose step-by-step bring-up diagnostics.
+# SPDX-License-Identifier: GPL-2.0-only
+# load_fullhan - OpenIPC fh8833v100 / FH8632V2 media module loader with safe DDR partitioning.
 
 if grep -qw nomedia /proc/cmdline 2>/dev/null; then
 	echo "[load_fullhan] skipped due to nomedia on kernel cmdline"
 	exit 0
 fi
 
-# Ensure kernel module logs are visible on serial console during bring-up
-echo 7 > /proc/sys/kernel/printk 2>/dev/null || true
+load_mod() {
+	if ! modprobe "$@"; then
+		echo "[load_fullhan] ERROR: modprobe $* failed"
+		exit 1
+	fi
+}
 
 set_gpio() {
 	pin=$1
@@ -64,7 +67,7 @@ mem_layout() {
 
 mem_layout
 echo "[load_fullhan] 1/9 modprobe vmm mmz=anonymous,0,$pool anony=1"
-modprobe vmm mmz=anonymous,0,"$pool" anony=1
+load_mod vmm mmz=anonymous,0,"$pool" anony=1
 
 echo "[load_fullhan] 2/9 sensor reset GPIO13=0"
 set_gpio 13 0
@@ -100,13 +103,13 @@ if [ "$up" = 0 ]; then
 fi
 
 echo "[load_fullhan] 6/9 modprobe media_process"
-modprobe media_process
+load_mod media_process
 echo "[load_fullhan] 7/9 modprobe isp + vpu"
-modprobe isp
-modprobe vpu vpu_mode=buf_0_2,buf_1_2
+load_mod isp
+load_mod vpu vpu_mode=buf_0_2,buf_1_2
 echo "[load_fullhan] 8/9 modprobe enc + jpeg"
-modprobe enc enc_mode=texture_0_0,bgm_0_0,texture_1_0,bgm_1_0
-modprobe jpeg
+load_mod enc enc_mode=texture_0_0,bgm_0_0,texture_1_0,bgm_1_0
+load_mod jpeg
 echo "[load_fullhan] 9/9 modprobe vbus_ac (skipping bgm on FH8632v2)"
-modprobe vbus_ac
+load_mod vbus_ac
 echo "[load_fullhan] ALL MEDIA MODULES LOADED OK"

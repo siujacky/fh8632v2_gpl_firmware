@@ -4,6 +4,16 @@
 *.lo
 *.d
 !init.d/
+*.so
+*.ko
+*.mod.c
+*.order
+*.symvers
+*.squashfs
+*.ext2
+*.cpio.gz
+!release/
+!release/**
 *.pyc
 __pycache__/
 .DS_Store
@@ -17,6 +27,7 @@ wpa.conf
 wpa_supplicant.conf
 *.key
 *.pem
+*.crt
 *mtd6*
 *mtd7*
 *mfc*
@@ -24,3 +35,4 @@ wpa_supplicant.conf
 *full_flash*
 dump/
 scratch/
+out/

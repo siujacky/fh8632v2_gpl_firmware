@@ -137,9 +137,9 @@ static void test_gpio_sysfs(void) {
     printf("PASS: sysfs GPIO (both Fullhan GPIO<N> and Linux gpio<N>)\n");
 }
 
-static void run_mock_http_once(int listen_fd, const uint8_t *resp, size_t resp_len, int delay_ms) {
+static pid_t run_mock_http_once(int listen_fd, const uint8_t *resp, size_t resp_len, int delay_ms) {
     pid_t pid = fork();
-    assert(pid >= 0);
+    CHECK(pid >= 0, "fork mock http");
     if (pid == 0) {
         int cfd = accept(listen_fd, NULL, NULL);
         if (cfd >= 0) {
@@ -156,6 +156,7 @@ static void run_mock_http_once(int listen_fd, const uint8_t *resp, size_t resp_l
         }
         _exit(0);
     }
+    return pid;
 }
 
 static void test_snapshot_http(void) {
@@ -215,13 +216,24 @@ static void test_snapshot_http(void) {
     CHECK(fh8632_fetch_majestic_jpeg(out, 128, &out_len, 1000) == -1, "oversized JPEG rejected");
     wait(NULL);
 
-    /* 5. Timeout respected */
+    /* 5. Truncated JPEG (missing EOI 0xFF 0xD9) rejected */
+    const uint8_t trunc_jpg[] = "HTTP/1.0 200 OK\r\n\r\n\xFF\xD8\xFF\xE0\x00\x10JFIF";
+    run_mock_http_once(lfd, trunc_jpg, sizeof trunc_jpg - 1, 0);
+    CHECK(fh8632_fetch_majestic_jpeg(out, sizeof out, &out_len, 1000) == -1, "truncated JPEG rejected");
+    wait(NULL);
+
+    /* 6. CRLF injection in FH8632_SNAP_PATH rejected */
+    setenv("FH8632_SNAP_PATH", "/image.jpg\r\nX-Injected: 1", 1);
+    CHECK(fh8632_fetch_majestic_jpeg(out, sizeof out, &out_len, 1000) == -1, "CRLF snap path rejected");
+    setenv("FH8632_SNAP_PATH", "/image.jpg", 1);
+
+    /* 7. Timeout respected */
     run_mock_http_once(lfd, ok_resp, sizeof ok_resp - 1, 400);
     CHECK(fh8632_fetch_majestic_jpeg(out, sizeof out, &out_len, 100) == -1, "timeout enforced");
     wait(NULL);
 
     close(lfd);
-    printf("PASS: majestic HTTP JPEG snapshot fetcher (200/503/SOI/size/timeout)\n");
+    printf("PASS: majestic HTTP JPEG snapshot fetcher (200/503/SOI/EOI/CRLF/size/timeout)\n");
 }
 
 int main(void) {

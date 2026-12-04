@@ -4,11 +4,11 @@
 
 - **Zero Xiaoyi Cloud / P2P / Telemetry / Bandwidth Relay:** All vendor cloud binaries (`cloud`, `p2p_tnp`, `oss`, `rmm`, `dispatch`, `watch_process`, `fserver`, `inetd`) are completely removed. Outbound internet routing and China DNS are gone (`0` Xiaoyi binaries verified at build time).
 - **No Case Opening Required:** Copy [`release/v1.0/one_fh8632.bin`](release/v1.0/one_fh8632.bin) onto a FAT32 microSD card and power on — stock U-Boot flashes `mtd0..mtd5` automatically while **preserving your unit's factory `mtd6` (`mfc`) and `mtd7` (`conf`) intact**.
-- **True-Color 1080p Clean-Room ISP v1 Engine:** Original MIT-licensed FH8632V2 ISP v1 engine (`isp_fh8632v1/`) with hardware BLC, `AWB0`-metered `U28.4` Auto-Exposure, `GRBG` Grey-World AWB, 160-node IEC 61966-2-1 sRGB 2.2 Gamma LUT, and YNR 2D denoise — streaming `1920×1080 @ 20 fps` HD + `640×360 @ 15 fps` SD H.264 + 8 kHz PCMU audio with **0 lost frames** and **`~24 MiB` free RAM**.
+- **True-Color 1080p Clean-Room ISP v1 Engine:** Original `GPL-3.0-only` FH8632V2 ISP v1 engine (`isp_fh8632v1/`, built against `OpenIPC/openfullhan` headers) with hardware BLC, `AWB0`-metered Auto-Exposure, `GRBG` Grey-World AWB, 160-node IEC 61966-2-1 sRGB 2.2 Gamma LUT, and YNR 2D denoise — streaming `1920×1080 @ 20 fps` HD + `640×360 @ 15 fps` SD H.264 + 8 kHz PCMU audio with **0 lost frames** and **`~24 MiB` free RAM**.
 - **Full Local Control (`Fuss-Cam v0.10-fuss`):** Web UI (`https://<ip>/` self-generated ECDSA P-256 HTTPS + WSS fMP4/PCMU live view), RTSP (`/stream=0` HD, `/stream=1` SD), ONVIF + WS-Discovery + mDNS, PTZ auto-calibration & 8 presets, offline Swagger/OpenAPI 3.0.3 (`/docs` & `/openapi.json`), **phone-friendly `CCTV-Setup-XXXX` AP Wi-Fi onboarding (`192.168.4.1`)**, and an **armed 60 s Synopsys DesignWare hardware watchdog (`fh_wdt`)** with automatic RTSP health recovery.
 
 > **IMPORTANT — Read [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md) before deploying on a live network!**
-> Set a Web UI password in **Settings → Password**, change or lock root SSH (`passwd` / key auth), and place cameras on an isolated VLAN with no internet access.
+> Set a Web UI password in **Settings → Password**, set a root password and lock down Dropbear SSH (OpenIPC ships with blank root password `-B` on `:22`; install keys in `/root/.ssh/authorized_keys` and remove `-B`), and place cameras on an isolated VLAN with no internet access (unauthenticated LAN RTSP `:554` and `majestic` `:8080`).
 
 ---
 
@@ -40,7 +40,7 @@
 
 ### Step 2: Auto-Flash on Power-On
 1. Power off the camera, insert the microSD card, and power on.
-2. **Do not unplug power for ~2 minutes.** Stock U-Boot (`auto_update_fw`) detects `one_fh8632.bin`, checks offset `+0x08` (`0x6B132E83 != 0x640FF534` factory timestamp), erases & writes `0x000000–0x7DFFFF`, and automatically reboots.
+2. **Do not unplug power for ~2 minutes.** Stock U-Boot (`auto_update_fw`) detects `one_fh8632.bin`, checks offset `+0x08` (`0x6B132E84 != 0x640FF534` factory timestamp, and `!= 0x6B132E83` so earlier v1.0 units also auto-upgrade cleanly), erases & writes `0x000000–0x7DFFFF`, and automatically reboots.
 3. On reboot, U-Boot sees the matching timestamp (`version same!!!`) and boots directly into OpenIPC + Fuss-Cam even if the microSD card is still inserted. You can remove the card (or delete `one_fh8632.bin`) once booted.
 
 ### Step 3: Connect to Wi-Fi via Setup Hotspot (Zero UART)
@@ -76,7 +76,9 @@ reset
 ```
 
 ### Method C: Zero-Flash microSD RAM-Boot (For Development)
-Use `sd_init/sd_init.c` + `scripts/build_openipc_image.sh` (`rootfs.openipc-fuss-fh8632v2.ext2` on SD partition 2) to test new kernels and rootfs builds completely from microSD + RAM without writing SPI NOR flash.
+Two zero-flash options are included so you can test new kernels and rootfs builds without touching SPI NOR:
+- **FAT32 initramfs boot:** Run `sd_init/build_sd_initrd.sh` to build `initrd.fh8833v100` (packing static `sd_init/sd_init.c`) and `overlay.ext2`, place them alongside `uImage.fh8833v100` and `rootfs.openipc-fuss-fh8632v2.squashfs` under `/openipc_fuss/` on FAT32 partition 1, and boot via U-Boot `bootm <uImage_addr> <initrd_addr>`.
+- **Direct ext2 partition 2 boot:** Write `rootfs.openipc-fuss-fh8632v2.ext2` (built by `scripts/build_openipc_image.sh`) to microSD partition 2 and boot `uImage.fh8833v100` with `root=/dev/mmcblk0p2 rootfstype=ext2 rw rootwait init=/sbin/init` (see `sd_boot_kit/boot_uboot_commands.txt`).
 
 ---
 
@@ -90,7 +92,7 @@ Use `sd_init/sd_init.c` + `scripts/build_openipc_image.sh` (`rootfs.openipc-fuss
 | **Snapshot** | `https://<ip>/api/snapshot.jpg` (`1920×1080`, `~66–340 KB`, `1 MiB` buffer, neutral true-color RGB) |
 | **ONVIF / API Docs** | `http://<ip>/onvif/device_service`, `https://<ip>/docs`, `https://<ip>/openapi.json` |
 | **RAM Headroom** | `~23.3 – 24.0 MiB` free / `32 MiB` Linux usable (`~75%` free) |
-| **Flash Headroom** | `mtd3` kernel: `+300 KiB` free · `mtd4` SquashFS: `+388 KiB` free · `mtd5` JFFS2: `~1.3 MiB` free |
+| **Flash Headroom** | `mtd3` kernel: `+300 KiB` free · `mtd4` SquashFS: `+384 KiB` free (`3,712 KiB` used) · `mtd5` JFFS2: `~1.3 MiB` free |
 | **Hardware Watchdog** | `armed, 60 s timeout, fed every 5 s` (`fh_wdt.0`, verified stable past `37 min+` uptime) |
 
 > **Hardware Note (Warm Reboot & `SSV6006C`):** This PCB revision wires `SSV6006C` directly to 3.3 V with no Wi-Fi power-cycle GPIO (`port_wifi_pwr=255`). If `wlan0` does not re-enumerate after a software-only warm `reboot`, unplug and replug USB power once to cold-reset the `SSV6006C` Wi-Fi chip.
@@ -106,13 +108,13 @@ Use `sd_init/sd_init.c` + `scripts/build_openipc_image.sh` (`rootfs.openipc-fuss
 | [`docs/LESSONS_LEARNED.md`](docs/LESSONS_LEARNED.md) | **12 deep-dive real-silicon lessons learned** (symptom → root cause → exact fix for every trap encountered) |
 | [`docs/ONE_FH8632_BIN_SPEC.md`](docs/ONE_FH8632_BIN_SPEC.md) | Byte-level specification of stock U-Boot `auto_update_fw` & `mtd1` CRC32 format |
 | [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md) | Stock Xiaoyi security audit + OpenIPC/Fuss-Cam v1.0 threat model & hardening checklist |
-| [`isp_fh8632v1/`](isp_fh8632v1/) | Clean-room FH8632V2 ISP v1 engine (`libisp_fh8632v1.c`, `libmipi_fh8632v1.c`, `libispcore_stub.c`) |
-| [`sensor_mis2008/`](sensor_mis2008/) | Clean-room `MIS2008` `1080p@20` MIPI sensor driver (`mis2008_mipi.c`, `mis2008_mipi_param.c`) |
-| [`fuss_adapter/`](fuss_adapter/) | FH8632V2 PTZ/GPIO/PWM backend (`fh8632_hw.c`, `fh8632_ctl.c`, `test_fh8632_hw.c`) & idempotent Fuss-Cam patcher (`apply_fh8632_patch.py`) |
+| [`isp_fh8632v1/`](isp_fh8632v1/) | Clean-room `GPL-3.0-only` FH8632V2 ISP v1 engine (`libisp_fh8632v1.c`, `libmipi_fh8632v1.c`, `libispcore_stub.c`, `Makefile`) |
+| [`sensor_mis2008/`](sensor_mis2008/) | Clean-room `GPL-3.0-only` `MIS2008` `1080p@20` MIPI sensor driver (`mis2008_mipi.c`, `mis2008_mipi.h`, `mis2008_mipi_param.c`, `Makefile`) |
+| [`fuss_adapter/`](fuss_adapter/) | FH8632V2 PTZ/GPIO/PWM backend (`fh8632_hw.c`, `fh8632_ctl.c`, `test_fh8632_hw.c`), Fuss-Cam staging patcher (`apply_fh8632_patch.py`), and cross-builder (`build_fuss_fh8632.sh`) |
 | [`wpa_fh8632/`](wpa_fh8632/) | AP-capable `wpa_supplicant 2.12` + `libnl-tiny` cross-builder with Linux `3.0.8` `nl80211` AP patches |
-| [`patches/linux/`](patches/linux/) | Exact GPLv2 patches & `.config` against `OpenIPC/linux` (`8a26d2e4`): `XM25QH64C`, `30 MHz` UART, AP `cfg80211`/`mac80211` `sinfo` Oops fix, GCC 13 compat |
-| [`patches/ssv6x5x/`](patches/ssv6x5x/) | Exact GPLv2 patch against `paolosabatino/ssv6x5x` (`a3e896f`) for `SSV6006C` USB on Linux `3.0.8` |
-| [`rootfs_overlay/`](rootfs_overlay/) | Board init scripts (`S34fh8632_hw`, `S35modules`, `S99*`), `load_fullhan`, `majestic.yaml` |
-| [`sd_init/`](sd_init/) | Zero-flash microSD RAM-boot initramfs helper (`sd_init.c`) |
-| [`scripts/`](scripts/) | Reproducible image builders (`build_openipc_image.sh`, `build_one_fh8632.py`, `rebuild_kernel_fh8852v100.sh`, `verify_all_offline.sh`) |
-| [`LICENSE`](LICENSE) & [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | Dual-license notice (MIT + GPL-2.0) and complete upstream provenance |
+| [`patches/linux/`](patches/linux/) | Exact `GPL-2.0-only` patches & `.config` against `OpenIPC/linux` branch `fullhan-fh8852v100` (`8a26d2e4`): `XM25QH64C`, `30 MHz` UART, AP `cfg80211`/`mac80211` `sinfo` Oops fix, GCC 13/15 compat |
+| [`patches/ssv6x5x/`](patches/ssv6x5x/) | Exact patch against `paolosabatino/ssv6x5x` (`a3e896f`) for `SSV6006C` USB on Linux `3.0.8` |
+| [`rootfs_overlay/`](rootfs_overlay/) | Board init scripts (`S34fh8632_hw`, `S35modules`, `S99*`), `load_fullhan`, `majestic.yaml`, `modules`, `sysctl.conf` |
+| [`sd_init/`](sd_init/) | Zero-flash microSD RAM-boot initramfs helper (`sd_init.c`, `build_sd_initrd.sh`) |
+| [`scripts/`](scripts/) | Reproducible image builders (`build_openipc_image.sh`, `build_one_fh8632.py`, `rebuild_kernel_fh8852v100.sh`, `patch_isp_fh8632v1.py`, `verify_all_offline.sh`) |
+| [`LICENSE`](LICENSE), [`LICENSES/`](LICENSES/) & [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | Multi-license notice (`MIT`, `GPL-2.0-only`, `GPL-3.0-only`, `LGPL-2.1-only`, `BSD-3-Clause`, `Apache-2.0`), verbatim license texts, and complete upstream provenance |

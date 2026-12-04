@@ -1,20 +1,25 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# build_fuss_fh8632.sh - Stages C:\cctv-1-fuss-cam (read-only!), applies FH8632V2 OpenIPC adapter,
+# build_fuss_fh8632.sh - Stages upstream Fuss-Cam (read-only!), applies FH8632V2 OpenIPC adapter,
 # and builds BOTH native ASan/UBSan and static ARMv6KZ soft-float (arm1176jzf_s) binaries.
 set -euo pipefail
 
-SRC_REPO="/mnt/c/cctv-1-fuss-cam"
-ADAPTER="/mnt/c/fh8632v2/openipc_fuss/fuss_adapter"
-STAGE="/home/dell/fh8632_openipc/fuss_build"
-OUT_WIN="/mnt/c/fh8632v2/openipc_fuss/out/bin"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SRC_REPO="${SRC_REPO:-$HOME/cctv-1-fuss-cam}"
+ADAPTER="${ADAPTER:-$SCRIPT_DIR}"
+STAGE="${STAGE:-$HOME/fh8632_openipc/fuss_build}"
+OUT_WIN="${OUT_WIN:-$REPO_ROOT/out/bin}"
 OUT_NAT="$STAGE/native"
-Z="$HOME/cctv-zig/bin/python"
+Z="${Z:-$HOME/cctv-zig/bin/python}"
+READELF="${READELF:-$(command -v arm-openipc-linux-musleabi-readelf || command -v arm-linux-gnueabihf-readelf || command -v readelf || true)}"
+STRIP_BIN="${STRIP_BIN:-$(command -v $HOME/fh8632_openipc/toolchain/bin/arm-openipc-linux-musleabi-strip || command -v arm-openipc-linux-musleabi-strip || command -v arm-linux-gnueabihf-strip || true)}"
 
 [ -d "$SRC_REPO/webapp/on_camera" ] || { echo "ERROR: $SRC_REPO missing"; exit 1; }
 [ -x "$Z" ] || { echo "ERROR: zig venv $Z missing"; exit 1; }
+[ -n "$READELF" ] && [ -x "$READELF" ] || { echo "ERROR: readelf not found (install binutils)"; exit 1; }
 
-echo "== 1. Staging read-only copy of C:\\cctv-1-fuss-cam -> $STAGE"
+echo "== 1. Staging read-only copy of $SRC_REPO -> $STAGE"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/sdimage" "$STAGE/webapp" "$OUT_WIN" "$OUT_NAT"
 cp -a "$SRC_REPO/sdimage/onvif" "$STAGE/sdimage/onvif"
@@ -51,8 +56,9 @@ arm_cc() {
     -DFH8632_BOARD=1 -DCCTV_LOW_RAM=1 "$@"
 }
 arm_link() {
+  # Link unstripped so step 10 can verify symbol table (zero eventfd/timerfd) before stripping.
   "$Z" -m ziglang cc -target arm-linux-musleabi -mcpu=arm1176jzf_s \
-    -Os -static -s -Wl,--gc-sections "$@"
+    -Os -static -Wl,--gc-sections "$@"
 }
 nat_cc() {
   gcc -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -139,20 +145,30 @@ arm_cc "${FL_CFLAGS[@]}" -c "$STAGE/sdimage/onvif/cctv_crypto.c" -o "$STAGE/obj_
 arm_cc "${FL_CFLAGS[@]}" -c "$STAGE/webapp/fusslink/cctv_fusslink.c" -o "$STAGE/obj_fl_arm/cctv_fusslink.o"
 arm_link "$STAGE/obj_fl_arm/"*.o -o "$STAGE/cctv-fusslink"
 
-echo "== 10. Verifying ARMv6KZ soft-float static ABI + zero eventfd/timerfd"
+echo "== 10. Verifying ARMv6KZ soft-float static ABI + zero eventfd/timerfd (pre-strip) & stripping"
 for name in onvifd cctv-mediad cctv-tlsd cctv-fusslink fh8632-ctl; do
   b="$STAGE/$name"
   file "$b" | grep -q "ARM.*statically linked" || { echo "FAIL: $name not static ARM"; file "$b"; exit 1; }
-  if arm-linux-gnueabihf-readelf -A "$b" 2>/dev/null | grep -q "VFP registers"; then
+  attrs=$("$READELF" -A "$b")
+  if grep -q "VFP registers" <<< "$attrs"; then
     echo "FAIL: $name uses hard-float VFP ABI!"; exit 1
   fi
-  if strings "$b" | grep -Eq '^(eventfd2?|timerfd_create)$'; then
-    echo "FAIL: $name contains eventfd/timerfd!"; exit 1
+  if "$READELF" -sW "$b" | awk '{print $8}' | grep -Eq '^(eventfd2?|timerfd_create)$'; then
+    echo "FAIL: $name links eventfd/timerfd symbol!"; exit 1
   fi
-  cp "$b" "$OUT_WIN/$name"
-  printf "   %-15s %7d bytes  (%s)\n" "$name" "$(stat -c %s "$b")" "$(arm-linux-gnueabihf-readelf -A "$b" 2>/dev/null | grep -E 'Tag_CPU_name|Tag_CPU_arch:' | tr '\n' ' ')"
+  if [ -n "$STRIP_BIN" ] && [ -x "$STRIP_BIN" ]; then
+    "$STRIP_BIN" -s "$b" -o "$OUT_WIN/$name"
+  else
+    "$Z" -m ziglang objcopy --strip-all "$b" "$OUT_WIN/$name"
+  fi
+  chmod 755 "$OUT_WIN/$name"
+  printf "   %-15s %7d bytes  (%s)\n" "$name" "$(stat -c %s "$OUT_WIN/$name")" "$(grep -E 'Tag_CPU_name|Tag_CPU_arch:' <<< "$attrs" | tr '\n' ' ')"
 done
-(cd "$OUT_WIN" && sha256sum onvifd cctv-mediad cctv-tlsd cctv-fusslink fh8632-ctl | tee SHA256SUMS)
+SUM_BINS=(onvifd cctv-mediad cctv-tlsd cctv-fusslink fh8632-ctl)
+for opt_bin in cctv-wpa wpa_supplicant; do
+  [ -f "$OUT_WIN/$opt_bin" ] && SUM_BINS+=("$opt_bin")
+done
+(cd "$OUT_WIN" && sha256sum "${SUM_BINS[@]}" | tee SHA256SUMS)
 
 echo "== 11. Quick smoke run of test_fh8632_hw (native ASan/UBSan + ARMv6KZ QEMU)"
 "$OUT_NAT/test_fh8632_hw"

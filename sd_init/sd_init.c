@@ -25,6 +25,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static void log_k(const char *fmt, ...) {
@@ -73,6 +74,14 @@ static int loop_attach(const char *loopdev, int minor_num, const char *img_path,
     return 0;
 }
 
+static void loop_detach(const char *loop_dev) {
+    int lfd = open(loop_dev, O_RDWR);
+    if (lfd >= 0) {
+        (void)ioctl(lfd, LOOP_CLR_FD, 0);
+        close(lfd);
+    }
+}
+
 static int mount_sd_partition(void) {
     const char *devs[] = { "/dev/mmcblk0p1", "/dev/mmcblk0p2", "/dev/mmcblk0" };
     for (int tries = 0; tries < 40; tries++) {
@@ -85,7 +94,9 @@ static int mount_sd_partition(void) {
                     log_k("mounted %s (vfat) at /sd", devs[i]);
                     return 0;
                 }
-                umount("/sd");
+                if (umount("/sd") != 0) {
+                    log_k("umount(/sd) failed: %s", strerror(errno));
+                }
             }
         }
         usleep(200000);
@@ -93,30 +104,60 @@ static int mount_sd_partition(void) {
     return -1;
 }
 
-static void drop_rescue_shell(const char *reason) {
+static void drop_rescue_shell(const char *reason, int post_chroot) {
     log_k("FATAL: %s", reason);
-    if (access("/ro/bin/busybox", X_OK) == 0) {
-        log_k("dropping to rescue shell via /ro/bin/sh (chroot /ro)");
-        if (chroot("/ro") == 0 && chdir("/") == 0) {
-            char *argv[] = { "/bin/sh", NULL };
-            execv("/bin/sh", argv);
+    for (;;) {
+        const char *sh_path = NULL;
+        int do_chroot_ro = 0;
+        if (post_chroot && access("/bin/sh", X_OK) == 0) {
+            sh_path = "/bin/sh";
+        } else if (!post_chroot && access("/ro/bin/busybox", X_OK) == 0) {
+            sh_path = "/bin/sh";
+            do_chroot_ro = 1;
         }
+        if (sh_path) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                if (do_chroot_ro) {
+                    if (access("/ro/dev/null", F_OK) != 0)
+                        (void)mount("/dev", "/ro/dev", NULL, MS_BIND, NULL);
+                    if (access("/ro/proc/self", F_OK) != 0)
+                        (void)mount("/proc", "/ro/proc", NULL, MS_BIND, NULL);
+                    if (access("/ro/sys/kernel", F_OK) != 0)
+                        (void)mount("/sys", "/ro/sys", NULL, MS_BIND, NULL);
+                    if (chroot("/ro") != 0 || chdir("/") != 0) _exit(127);
+                }
+                char *argv[] = { "/bin/sh", NULL };
+                execv(sh_path, argv);
+                _exit(127);
+            }
+            if (pid > 0) {
+                int st = 0;
+                while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+                log_k("rescue shell exited; respawning in 5 s (power cycle to boot SPI NOR)");
+                sleep(5);
+                continue;
+            }
+        }
+        log_k("no rescue shell available; idling (power cycle to boot SPI NOR)");
+        sleep(60);
     }
-    log_k("halting in 10 s (power cycle to boot stock SPI NOR)");
-    sleep(10);
-    for (;;) sleep(60);
 }
 
 int main(void) {
     mkd("/proc"); mkd("/sys"); mkd("/dev");
     mkd("/sd"); mkd("/ro"); mkd("/rw"); mkd("/newroot");
 
-    (void)mount("proc", "/proc", "proc", 0, NULL);
-    (void)mount("sysfs", "/sys", "sysfs", 0, NULL);
-    (void)mount("devtmpfs", "/dev", "devtmpfs", 0, NULL);
+    if (mount("proc", "/proc", "proc", 0, NULL) != 0)
+        log_k("warn: mount(/proc): %s", strerror(errno));
+    if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0)
+        log_k("warn: mount(/sys): %s", strerror(errno));
+    if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL) != 0)
+        log_k("warn: mount(/dev): %s", strerror(errno));
 
-    /* Ensure console stdio is attached */
+    /* Ensure console stdio (FDs 0,1,2) is always occupied so loop_attach never claims FD 2 */
     int cfd = open("/dev/console", O_RDWR);
+    if (cfd < 0) cfd = open("/dev/null", O_RDWR);
     if (cfd >= 0) {
         dup2(cfd, 0); dup2(cfd, 1); dup2(cfd, 2);
         if (cfd > 2) close(cfd);
@@ -124,10 +165,11 @@ int main(void) {
 
     log_k("FH8632V2 zero-flash microSD boot starting (SPI NOR untouched)");
     if (mount_sd_partition() != 0) {
-        drop_rescue_shell("could not find /openipc_fuss/ on /dev/mmcblk0p1|p2");
+        drop_rescue_shell("could not find /openipc_fuss/ on /dev/mmcblk0p1|p2", 0);
     }
 
     int mounted_root = 0;
+    int using_overlay = 0;
     const char *sq_path  = "/sd/openipc_fuss/rootfs.openipc-fuss-fh8632v2.squashfs";
     const char *ovl_path = "/sd/openipc_fuss/overlay.ext2";
     const char *ext_path = "/sd/openipc_fuss/rootfs.openipc-fuss-fh8632v2.ext2";
@@ -138,12 +180,16 @@ int main(void) {
             log_k("mounted SquashFS (%s) at /ro", sq_path);
 
             int rw_ok = 0;
+            int loop1_attached = 0;
             if (access(ovl_path, R_OK | W_OK) == 0 && loop_attach("/dev/loop1", 1, ovl_path, 0) == 0) {
+                loop1_attached = 1;
                 if (mount("/dev/loop1", "/rw", "ext2", MS_NOATIME, NULL) == 0) {
                     log_k("mounted persistent overlay (%s) at /rw", ovl_path);
                     rw_ok = 1;
                 } else {
                     log_k("overlay.ext2 mount failed (%s), falling back to tmpfs", strerror(errno));
+                    loop_detach("/dev/loop1");
+                    loop1_attached = 0;
                 }
             }
             if (!rw_ok) {
@@ -157,38 +203,52 @@ int main(void) {
                 if (mount("overlayfs", "/newroot", "overlayfs", 0, "lowerdir=/ro,upperdir=/rw") == 0) {
                     log_k("mounted overlayfs (lower=/ro, upper=/rw) at /newroot");
                     mounted_root = 1;
+                    using_overlay = 1;
                 } else {
                     log_k("overlayfs mount failed: %s", strerror(errno));
+                    (void)umount("/rw");
+                    if (loop1_attached) loop_detach("/dev/loop1");
                 }
+            }
+            if (!mounted_root) {
+                (void)umount("/ro");
+                loop_detach("/dev/loop0");
             }
         } else {
             log_k("squashfs mount failed: %s", strerror(errno));
+            loop_detach("/dev/loop0");
         }
     }
 
     /* Clean fallback: loop-mount ext2 rootfs directly if SquashFS/overlayfs failed */
     if (!mounted_root && access(ext_path, R_OK | W_OK) == 0) {
         log_k("falling back to direct ext2 rootfs (%s)", ext_path);
-        if (loop_attach("/dev/loop2", 2, ext_path, 0) == 0 &&
-            mount("/dev/loop2", "/newroot", "ext2", MS_NOATIME, NULL) == 0) {
-            log_k("mounted ext2 rootfs directly at /newroot");
-            mounted_root = 1;
-        } else {
-            log_k("ext2 rootfs mount failed: %s", strerror(errno));
+        if (loop_attach("/dev/loop2", 2, ext_path, 0) == 0) {
+            if (mount("/dev/loop2", "/newroot", "ext2", MS_NOATIME, NULL) == 0) {
+                log_k("mounted ext2 rootfs directly at /newroot");
+                mounted_root = 1;
+            } else {
+                log_k("ext2 rootfs mount failed: %s", strerror(errno));
+                loop_detach("/dev/loop2");
+            }
         }
     }
 
     if (!mounted_root) {
-        drop_rescue_shell("failed to mount SquashFS+overlayfs and ext2 fallback");
+        drop_rescue_shell("failed to mount SquashFS+overlayfs and ext2 fallback", 0);
     }
 
-    /* Hand off mounts to /newroot */
+    /* Hand off mounts to /newroot (including /ro and /rw so overlay.ext2 can be cleanly synced/unmounted) */
     mkd("/newroot/dev"); mkd("/newroot/proc"); mkd("/newroot/sys");
     mkd("/newroot/mnt"); mkd("/newroot/mnt/sd"); mkd("/newroot/overlay"); mkd("/newroot/rom");
-    (void)mount("/dev",  "/newroot/dev",    NULL, MS_MOVE, NULL);
-    (void)mount("/proc", "/newroot/proc",   NULL, MS_MOVE, NULL);
-    (void)mount("/sys",  "/newroot/sys",    NULL, MS_MOVE, NULL);
-    (void)mount("/sd",   "/newroot/mnt/sd", NULL, MS_MOVE, NULL);
+    if (mount("/dev",  "/newroot/dev",    NULL, MS_MOVE, NULL) != 0) log_k("warn: move /dev failed");
+    if (mount("/proc", "/newroot/proc",   NULL, MS_MOVE, NULL) != 0) log_k("warn: move /proc failed");
+    if (mount("/sys",  "/newroot/sys",    NULL, MS_MOVE, NULL) != 0) log_k("warn: move /sys failed");
+    if (mount("/sd",   "/newroot/mnt/sd", NULL, MS_MOVE, NULL) != 0) log_k("warn: move /sd failed");
+    if (using_overlay) {
+        if (mount("/ro", "/newroot/rom",     NULL, MS_MOVE, NULL) != 0) log_k("warn: move /ro failed");
+        if (mount("/rw", "/newroot/overlay", NULL, MS_MOVE, NULL) != 0) log_k("warn: move /rw failed");
+    }
 
     /* Free our initramfs binary before switching root */
     (void)unlink("/init");
@@ -197,13 +257,13 @@ int main(void) {
         mount(".", "/", NULL, MS_MOVE, NULL) != 0 ||
         chroot(".") != 0 ||
         chdir("/") != 0) {
-        drop_rescue_shell("switch_root failed");
+        drop_rescue_shell("switch_root failed", 0);
     }
 
     log_k("switching to /sbin/init (OpenIPC + Fuss-Cam userspace)");
     char *init_argv[] = { "/sbin/init", NULL };
     char *init_envp[] = { "HOME=/", "TERM=vt100", "PATH=/sbin:/usr/sbin:/bin:/usr/bin", NULL };
     execve("/sbin/init", init_argv, init_envp);
-    drop_rescue_shell("execve(/sbin/init) failed");
+    drop_rescue_shell("execve(/sbin/init) failed", 1);
     return 1;
 }

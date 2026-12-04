@@ -51,6 +51,11 @@ case "$1" in
 		rm -f "$SUPF"
 		stop_daemon
 		;;
+	restart)
+		"$0" stop
+		sleep 1
+		"$0" start
+		;;
 	status)
 		pidof cctv-mediad >/dev/null 2>&1 && echo "cctv-mediad: running" || { echo "cctv-mediad: stopped"; exit 1; }
 		;;

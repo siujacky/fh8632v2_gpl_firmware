@@ -6,7 +6,7 @@ index f221ddf690..88039ad467 100755
  # changed comment in the
  # first line.
  
-+sed -i "s|COMPILER.*|COMPILER \"buildroot-gcc-$($CC -dumpversion)\"|g" .tmpcompile
++sed -i "s|^#define LINUX_COMPILER .*|#define LINUX_COMPILER \"buildroot-gcc-$($CC -dumpversion)\"|" .tmpcompile
 +
  if [ -r $TARGET ] && \
        grep -v 'UTS_VERSION' $TARGET > .tmpver.1 && \

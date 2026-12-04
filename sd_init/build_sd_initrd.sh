@@ -4,10 +4,18 @@
 # and an empty persistent 8 MiB ext2 overlay image (overlay.ext2) for zero-flash FAT32 microSD boot.
 set -euo pipefail
 
-Z="$HOME/cctv-zig/bin/python"
-SRC="/mnt/c/fh8632v2/openipc_fuss/sd_init/sd_init.c"
-OUT="/mnt/c/fh8632v2/openipc_fuss/out"
+Z="${Z:-$HOME/cctv-zig/bin/python}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SRC="${SRC:-$SCRIPT_DIR/sd_init.c}"
+OUT="${OUT:-$REPO_ROOT/out}"
 KIT="$OUT/sd_boot_kit"
+READELF="${READELF:-$(command -v arm-openipc-linux-musleabi-readelf || command -v arm-linux-gnueabihf-readelf || command -v readelf || true)}"
+
+[ -x "$Z" ] || { echo "ERROR: zig venv $Z missing"; exit 1; }
+[ -n "$READELF" ] && [ -x "$READELF" ] || { echo "ERROR: readelf not found (install binutils)"; exit 1; }
+
+mkdir -p "$HOME/.cache" "$OUT" "$KIT"
 W=$(mktemp -d "$HOME/.cache/sd_initrd.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 
@@ -16,7 +24,10 @@ tr -d '\r' < "$SRC" > "$W/sd_init.c"
 "$Z" -m ziglang cc -target arm-linux-musleabi -mcpu=arm1176jzf_s \
   -Os -static -s -Wall -Wextra -Werror "$W/sd_init.c" -o "$W/init"
 file "$W/init" | grep -q "ARM.*statically linked"
-! arm-linux-gnueabihf-readelf -A "$W/init" 2>/dev/null | grep -q "VFP registers" || { echo "FAIL: VFP ABI"; exit 1; }
+attrs=$("$READELF" -A "$W/init")
+if grep -q "VFP registers" <<< "$attrs"; then
+  echo "FAIL: VFP ABI detected in sd_init!"; exit 1
+fi
 echo "   sd_init binary: $(stat -c %s "$W/init") bytes"
 
 echo "== 2. Packing cpio.gz + U-Boot Legacy RAMDisk (initrd.fh8833v100)"

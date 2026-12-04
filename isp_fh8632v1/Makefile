@@ -1,10 +1,16 @@
-CC      = /home/dell/fh8632_openipc/toolchain/bin/arm-linux-gcc
-STRIP   = /home/dell/fh8632_openipc/toolchain/bin/arm-linux-strip
-INCDIR  = /home/dell/fh8632_openipc/openfullhan/libraries/include/fh8852v100
-SDKLIB  = /home/dell/fh8632_openipc/image_work/r2/usr/lib
+# SPDX-License-Identifier: GPL-3.0-only
+CROSS_COMPILE ?= $(HOME)/fh8632_openipc/toolchain/bin/arm-openipc-linux-musleabi-
+ifeq ($(origin CC),default)
+CC            := $(CROSS_COMPILE)gcc
+endif
+STRIP         ?= $(CROSS_COMPILE)strip
+INCDIR        ?= $(HOME)/fh8632_openipc/openfullhan/libraries/include/fh8852v100
+SDKLIB        ?= $(HOME)/fh8632_openipc/image_work/r2/usr/lib
 
 CFLAGS  = -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -I$(INCDIR)
 LDFLAGS = -shared
+
+.PHONY: all clean
 
 all: libisp.so libispcore.so libmipi.so
 

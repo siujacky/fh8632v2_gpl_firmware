@@ -17,8 +17,13 @@ get_ip() {
 	ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p'
 }
 
+sup_pids() {
+	for p in $(cat "$SUP" 2>/dev/null); do
+		tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'S99tlsd' && echo "$p"
+	done
+}
+
 supervise() {
-	echo $$ > "$SUP"
 	i=0
 	while [ $i -lt 60 ]; do
 		[ -n "$(get_ip)" ] && break
@@ -59,21 +64,32 @@ supervise() {
 
 start() {
 	[ -x "$BIN" ] || exit 0
-	[ -f "$SUP" ] && kill -0 "$(cat "$SUP" 2>/dev/null)" 2>/dev/null && exit 0
+	[ -n "$(sup_pids)" ] && exit 0
+	mkdir -p /run "$CERTDIR"
 	supervise </dev/null >/dev/null 2>&1 &
+	echo $! > "$SUP"
 	echo "[fh8632] cctv-tlsd started (:443 HTTPS+WSS, uid 65534)"
 }
 
 stop() {
-	sp=$(cat "$SUP" 2>/dev/null); rm -f "$SUP"
-	[ -n "$sp" ] && kill "$sp" 2>/dev/null
+	for sp in $(sup_pids); do
+		kill "$sp" 2>/dev/null
+	done
+	rm -f "$SUP"
 	p=$(cat "$PID" 2>/dev/null); rm -f "$PID"
-	[ -n "$p" ] && kill "$p" 2>/dev/null
+	if [ -n "$p" ] && tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'cctv-tlsd'; then
+		kill "$p" 2>/dev/null
+	else
+		killall cctv-tlsd 2>/dev/null || true
+	fi
 }
 
 case "$1" in
 	start) start ;;
 	stop) stop ;;
 	restart) stop; sleep 1; start ;;
+	status)
+		pidof cctv-tlsd >/dev/null 2>&1 && echo "cctv-tlsd: running" || { echo "cctv-tlsd: stopped"; exit 1; }
+		;;
 esac
 exit 0

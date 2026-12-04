@@ -2,16 +2,19 @@
 # SPDX-License-Identifier: MIT
 # verify_all_offline.sh - Full offline verification suite for OpenIPC + Fuss-Cam FH8632V2.
 # Exercises BOTH native ASan/UBSan and ARMv6KZ static binaries under qemu-arm-static,
-# plus MIS2008 ABI, load_fullhan DDR math, SquashFS integrity, and C:\cctv-1-fuss-cam immutability.
+# plus MIS2008 ABI, load_fullhan DDR math, SquashFS integrity, and upstream Fuss-Cam immutability.
 set -euo pipefail
 
-STAGE="/home/dell/fh8632_openipc/fuss_build"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+STAGE="${STAGE:-$HOME/fh8632_openipc/fuss_build}"
 NAT="$STAGE/native"
-WIN_ROOT="/mnt/c/fh8632v2/openipc_fuss"
-BIN_DIR="$WIN_ROOT/out/bin"
-OUT_DIR="$WIN_ROOT/out"
-FUSS_REPO="/mnt/c/cctv-1-fuss-cam"
-ROOTFS_DIR="/home/dell/fh8632_openipc/image_work/r1"
+WIN_ROOT="${WIN_ROOT:-$REPO_ROOT}"
+BIN_DIR="${BIN_DIR:-$WIN_ROOT/out/bin}"
+OUT_DIR="${OUT_DIR:-$WIN_ROOT/out}"
+FUSS_REPO="${FUSS_REPO:-$HOME/cctv-1-fuss-cam}"
+ROOTFS_DIR="${ROOTFS_DIR:-$HOME/fh8632_openipc/image_work/r1}"
+MIS2008_TEST="${MIS2008_TEST:-$HOME/fh8632_openipc/mis2008_build/test_mis2008_abi}"
 mkdir -p "$HOME/.cache"
 W=$(mktemp -d "$HOME/.cache/fh8632_verify.XXXXXX")
 trap 'rm -rf "$W"' EXIT
@@ -19,7 +22,7 @@ trap 'rm -rf "$W"' EXIT
 echo "========================================================================"
 echo " 1. MIS2008 Sensor Library ABI Verification (ARMv6KZ QEMU + OpenIPC sysroot)"
 echo "========================================================================"
-(cd "$ROOTFS_DIR/usr/lib/sensors" && qemu-arm-static -L "$ROOTFS_DIR" /home/dell/fh8632_openipc/mis2008_build/test_mis2008_abi)
+(cd "$ROOTFS_DIR/usr/lib/sensors" && qemu-arm-static -L "$ROOTFS_DIR" "$MIS2008_TEST")
 
 echo ""
 echo "========================================================================"
@@ -217,14 +220,14 @@ unshare -r -m -n bash -c 'ip link set lo up && mount -t tmpfs tmpfs /run && moun
 
 echo ""
 echo "========================================================================"
-echo " 8. Release Checksums, SquashFS Superblock & C:\\cctv-1-fuss-cam Untouched"
+echo " 8. Release Checksums, SquashFS Superblock & Upstream Fuss-Cam Untouched"
 echo "========================================================================"
 (cd "$OUT_DIR" && sha256sum -c SHA256SUMS.txt)
 (cd "$BIN_DIR" && sha256sum -c SHA256SUMS)
 unsquashfs -s "$OUT_DIR/rootfs.openipc-fuss-fh8632v2.squashfs" | grep -E "SQUASHFS|Filesystem size|Compression|Block size"
 if [ -d "$FUSS_REPO/.git" ]; then
   git -C "$FUSS_REPO" status --porcelain > "$W/git_st.txt"
-  echo "   C:\\cctv-1-fuss-cam git dirty count: $(wc -l < "$W/git_st.txt")"
+  echo "   Upstream Fuss-Cam git dirty count: $(wc -l < "$W/git_st.txt")"
 fi
 
 echo ""

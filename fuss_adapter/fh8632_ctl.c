@@ -9,10 +9,21 @@
 #include "fh8632_hw.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+static int parse_long_strict(const char *s, long *out) {
+    if (!s || !s[0]) return -1;
+    char *end = NULL;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || *end != '\0') return -1;
+    *out = v;
+    return 0;
+}
 
 static void usage(void) {
     fprintf(stderr,
@@ -39,7 +50,12 @@ int main(int argc, char **argv) {
     if (argc < 2) { usage(); return 2; }
 
     if (!strcmp(argv[1], "gpio") && argc == 4) {
-        int pin = atoi(argv[2]);
+        long pin_l = -1;
+        if (parse_long_strict(argv[2], &pin_l) != 0 || pin_l < 0 || pin_l > 127) {
+            fprintf(stderr, "invalid gpio pin: %s\n", argv[2]);
+            return 2;
+        }
+        int pin = (int)pin_l;
         if (!strcmp(argv[3], "get")) {
             int v = 0;
             if (fh8632_gpio_read(pin, &v) != 0) {
@@ -83,9 +99,17 @@ int main(int argc, char **argv) {
         const char *dev = !strcmp(argv[2], "pan")  ? "/dev/stepper1" :
                           !strcmp(argv[2], "tilt") ? "/dev/stepper0" : NULL;
         if (!dev) { usage(); return 2; }
-        long steps = strtol(argv[3], NULL, 10);
-        unsigned us = (argc == 5) ? (unsigned)strtoul(argv[4], NULL, 10) : 1500u;
-        char cmd[64], st[128];
+        long steps = 0, us_l = 1500;
+        if (parse_long_strict(argv[3], &steps) != 0) {
+            fprintf(stderr, "invalid steps: %s\n", argv[3]);
+            return 2;
+        }
+        if (argc == 5 && (parse_long_strict(argv[4], &us_l) != 0 || us_l < 1 || us_l > 1000000L)) {
+            fprintf(stderr, "invalid step period us: %s\n", argv[4]);
+            return 2;
+        }
+        unsigned us = (unsigned)us_l;
+        char cmd[64], st[128] = "";
         snprintf(cmd, sizeof cmd, "2 %ld,%u", steps, us);
         if (!fh8632_stepper_write(dev, cmd)) {
             fprintf(stderr, "ptz write failed\n");
@@ -93,7 +117,10 @@ int main(int argc, char **argv) {
         }
         /* Wait until idle (bounded to 15 s) */
         for (int i = 0; i < 300; i++) {
-            fh8632_stepper_read(dev, st, sizeof st);
+            if (fh8632_stepper_read(dev, st, sizeof st) == 0) {
+                fprintf(stderr, "ptz read failed\n");
+                return 1;
+            }
             if (!strstr(st, "moving")) {
                 fputs(st, stdout);
                 return 0;
@@ -118,9 +145,13 @@ int main(int argc, char **argv) {
         FILE *f = fopen(argv[2], "wb");
         if (!f) { free(buf); perror("fopen"); return 1; }
         size_t w = fwrite(buf, 1, len, f);
-        fclose(f);
+        int close_rc = fclose(f);
         free(buf);
-        if (w != len) { fprintf(stderr, "short write\n"); return 1; }
+        if (w != len || close_rc != 0) {
+            unlink(argv[2]);
+            fprintf(stderr, "short write or close error\n");
+            return 1;
+        }
         printf("saved %zu bytes to %s\n", len, argv[2]);
         return 0;
     }

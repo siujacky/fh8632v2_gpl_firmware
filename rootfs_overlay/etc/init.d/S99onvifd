@@ -21,6 +21,7 @@ case "$1" in
 	start)
 		[ -x "$BIN" ] || exit 0
 		[ -n "$(loops)" ] && exit 0
+		mkdir -p /var/run
 		supervise </dev/null >/dev/null 2>&1 &
 		echo $! > "$SUPF"
 		echo "[fh8632] onvifd started (:80 Apple UI + ONVIF + PTZ + Swagger)"
@@ -29,11 +30,20 @@ case "$1" in
 		for p in $(loops); do kill "$p" 2>/dev/null; done
 		rm -f "$SUPF"
 		killall onvifd 2>/dev/null || true
+		# Wait briefly for onvifd to write magic-close 'V' to /dev/watchdog and exit cleanly
+		i=0
+		while [ $i -lt 30 ] && pidof onvifd >/dev/null 2>&1; do
+			usleep 100000 2>/dev/null || sleep 1
+			i=$((i + 1))
+		done
 		;;
 	restart)
 		"$0" stop
 		sleep 1
 		"$0" start
+		;;
+	status)
+		pidof onvifd >/dev/null 2>&1 && echo "onvifd: running" || { echo "onvifd: stopped"; exit 1; }
 		;;
 esac
 exit 0

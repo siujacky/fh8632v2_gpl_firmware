@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /*
- * ISP defaults the GC4653 library hands the V100 ISP. No GC4653 values
- * exist for this ISP, so these are the SDK's JX-F22 tables
- * (../soi_jxf22/jxf22_mipi_param.c) until it is tuned, with GC4653's own
- * Bayer order: Gr first (GRBG) in normal readout, R mirrored, B flipped,
- * Gb both (datasheet 6.1).
+ * ISP parameter defaults handed to the FH8632V2 V100 ISP by libmis2008_mipi.so.
+ * Derived from OpenIPC/openfullhan's sensor parameter tables, with MIS2008's
+ * native Bayer readout order: Gr first (GRBG) in normal orientation, BGGR when
+ * flipped, RGGB when mirrored, and GBRG when both mirrored and flipped.
  */
 #include "types/type_def.h"
 #include "isp_common.h"

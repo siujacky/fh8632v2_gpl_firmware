@@ -156,7 +156,7 @@ static int ispv1_mmap_io(uint32_t phys, size_t size,
 	void *p;
 
 	if (g_isp.mem_fd < 0) {
-		g_isp.mem_fd = open("/dev/mem", O_RDWR | O_SYNC);
+		g_isp.mem_fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
 		if (g_isp.mem_fd < 0) {
 			perror("[fh8632-ispv1] open(/dev/mem)");
 			return -1;
@@ -178,20 +178,20 @@ static int ispv1_mmap_io(uint32_t phys, size_t size,
 
 static int ispv1_pool_alloc(isp_buf_t *out, uint32_t size, uint32_t align)
 {
-	uint32_t off = g_isp.pool_off;
+	uint64_t off = g_isp.pool_off;
 	if (align < 1)
 		align = 1;
-	off = (off + align - 1u) & ~(align - 1u);
-	if (off + size > g_isp.vmm_pool.size) {
-		fprintf(stderr, "[fh8632-ispv1] VMM pool overflow: need 0x%x > 0x%x\n",
-			off + size, g_isp.vmm_pool.size);
+	off = (off + (uint64_t)align - 1u) & ~((uint64_t)align - 1u);
+	if (off > g_isp.vmm_pool.size || (uint64_t)size > (uint64_t)g_isp.vmm_pool.size - off) {
+		fprintf(stderr, "[fh8632-ispv1] VMM pool overflow: need 0x%llx > 0x%x\n",
+			(unsigned long long)(off + size), g_isp.vmm_pool.size);
 		return -1;
 	}
-	out->paddr = g_isp.vmm_pool.base + off;
-	out->vaddr = (void *)((uintptr_t)g_isp.vmm_pool.vbase + off);
+	out->paddr = g_isp.vmm_pool.base + (uint32_t)off;
+	out->vaddr = (void *)((uintptr_t)g_isp.vmm_pool.vbase + (size_t)off);
 	out->size  = size;
 	memset(out->vaddr, 0, size);
-	g_isp.pool_off = off + size;
+	g_isp.pool_off = (uint32_t)(off + size);
 	return 0;
 }
 
@@ -512,7 +512,7 @@ static void ispv1_ecdc_setup(uint32_t w_blk, uint32_t h, uint32_t comp_bits)
 	int b_hi = (int)((double)line_bits * 30.5 / 32.0 + 0.5);
 	int v24  = (int)((double)(w1 * 2) * (int)comp_bits + 0.5);
 	int v20  = (int)((double)(h1 + 1) * (int)comp_bits / bit_depth + 0.5);
-	uint32_t clip_reg = (uint32_t)(((-511 & 0xffff) << 16) | 0x01ff);
+	uint32_t clip_reg = (0xfe01u << 16) | 0x01ffu;
 
 	memset(enc, 0, sizeof(enc));
 	memset(dec, 0, sizeof(dec));
@@ -552,6 +552,10 @@ static void ispv1_in_pic_cfg(void)
 	uint32_t oy    = g_isp.vi_attr.u16OffsetY;
 	uint32_t pic_w = g_isp.vi_attr.u16PicWidth & ~3u;
 	uint32_t pic_h = g_isp.vi_attr.u16PicHeight & ~3u;
+	if (in_w < 128u) in_w = 1920u;
+	if (in_h < 128u) in_h = 1080u;
+	if (pic_w < 128u || pic_w > g_isp.max_w) pic_w = g_isp.max_w & ~3u;
+	if (pic_h < 128u || pic_h > g_isp.max_h) pic_h = g_isp.max_h & ~3u;
 	uint32_t bayer = ((uint32_t)g_isp.vi_attr.enBayerType) & 3u;
 	uint32_t bayer_inv_lsb = (bayer & 1u) ? 0u : 1u;
 
@@ -571,8 +575,8 @@ static void ispv1_in_pic_cfg(void)
 
 	/* LSC grid step registers */
 	w32(p, 0x0d4, 0x00001e1eu);
-	uint32_t lsc_y = (((pic_h >> 1) - 63u) / 3u) - 1u;
-	uint32_t lsc_x = (((pic_w >> 1) - 63u) / 3u) - 1u;
+	uint32_t lsc_y = ((pic_h >> 1) > 66u) ? ((((pic_h >> 1) - 63u) / 3u) - 1u) : 1u;
+	uint32_t lsc_x = ((pic_w >> 1) > 66u) ? ((((pic_w >> 1) - 63u) / 3u) - 1u) : 1u;
 	w32(p, 0x0d0, 0x1e1e0000u | ((lsc_y & 0xffu) << 8) | (lsc_x & 0xffu));
 
 	/* 3. Mode 0: two-block split w_blk = pic_w / 2 + 80 = 1040, h = 1080 */
@@ -780,9 +784,14 @@ FH_SINT32 API_ISP_MemInit(FH_UINT32 width, FH_UINT32 height)
 	pthread_mutex_lock(&g_lock);
 	g_isp.max_w = width ? width : 1920;
 	g_isp.max_h = height ? height : 1080;
+	if (g_isp.max_w < 128u || g_isp.max_w > 4096u || g_isp.max_h < 128u || g_isp.max_h > 4096u) {
+		fprintf(stderr, "[fh8632-ispv1] MemInit invalid dimensions: %ux%u\n", g_isp.max_w, g_isp.max_h);
+		pthread_mutex_unlock(&g_lock);
+		return -1;
+	}
 
 	if (g_isp.isp_fd < 0) {
-		g_isp.isp_fd = open("/dev/isp", O_RDWR);
+		g_isp.isp_fd = open("/dev/isp", O_RDWR | O_CLOEXEC);
 		if (g_isp.isp_fd < 0) {
 			perror("[fh8632-ispv1] open(/dev/isp)");
 			pthread_mutex_unlock(&g_lock);
@@ -793,19 +802,27 @@ FH_SINT32 API_ISP_MemInit(FH_UINT32 width, FH_UINT32 height)
 	/* Read hardware capability struct from isp_fh8632v1.ko */
 	memset(g_isp.mod_sel, 0, sizeof(g_isp.mod_sel));
 	if (ioctl(g_isp.isp_fd, ISP_IOC_GET_MOD_SEL, g_isp.mod_sel) == 0) {
-		g_isp.num_vbufs = (g_isp.mod_sel[4] == 3u) ? 3u : 2u;
+		g_isp.num_vbufs = 3u; /* API_ISP_Init always allocates 3 non-circular ISPP vbufs */
 		g_isp.comp_bits = (g_isp.mod_sel[5] == 6u) ? 6u : 5u;
 		g_isp.mode      = 0u; /* circular 2-block mode */
+	} else {
+		g_isp.num_vbufs = 3u;
 	}
 
 	if (!g_isp.vmm_allocated) {
-		uint32_t frame10 = (g_isp.max_w * g_isp.max_h * 10u) >> 3; /* 2,592,000 B */
-		uint32_t total = (frame10 * g_isp.num_vbufs)
-			       + (2u * 0xe0000u)  /* 2 x nr3d_data (896 KB each > 842 KB @ 6-bit) */
-			       + (2u * 131072u)   /* 2 x nr3d_coeff (128 KB each > 112 KB) */
-			       + (STAT_SLOTS_MODE0 * STAT_UNIT_SIZE)
-			       + 0x40000u;        /* pkgs + lsc + alignment slack */
-		total = (total + 0xffffu) & ~0xffffu;
+		uint64_t stride10 = ((((uint64_t)g_isp.max_w + 7u) & ~7ULL) * 10u) >> 3;
+		uint64_t frame10  = stride10 * (uint64_t)g_isp.max_h;
+		uint64_t total64  = (frame10 * (uint64_t)g_isp.num_vbufs)
+				  + (2ULL * 0xe0000ULL)  /* 2 x nr3d_data (896 KB each > 842 KB @ 6-bit) */
+				  + (2ULL * 131072ULL)   /* 2 x nr3d_coeff (128 KB each > 112 KB) */
+				  + (uint64_t)(STAT_SLOTS_MODE0 * STAT_UNIT_SIZE)
+				  + 0x40000ULL;          /* pkgs + lsc + alignment slack */
+		total64 = (total64 + 0xffffULL) & ~0xffffULL;
+		if (total64 > (uint64_t)0x10000000ULL) {
+			pthread_mutex_unlock(&g_lock);
+			return -1;
+		}
+		uint32_t total = (uint32_t)total64;
 
 		memset(&g_isp.vmm_pool, 0, sizeof(g_isp.vmm_pool));
 		if (buffer_malloc_withname(&g_isp.vmm_pool, (int)total, 65536, "isp_v1") != 0) {
@@ -826,7 +843,10 @@ FH_SINT32 API_ISP_MemInit(FH_UINT32 width, FH_UINT32 height)
 
 FH_SINT32 API_ISP_GetBuffSize(unsigned int width, unsigned int height)
 {
-	return (FH_SINT32)(((width * height * 30u) >> 3) + 0x280000u);
+	if (width > 4096u || height > 4096u)
+		return -1;
+	uint64_t stride10 = ((((uint64_t)width + 7u) & ~7ULL) * 10u) >> 3;
+	return (FH_SINT32)(stride10 * (uint64_t)height * 3ULL + 0x280000ULL);
 }
 
 FH_SINT32 API_ISP_SensorRegCb(FH_UINT32 u32SensorId, struct isp_sensor_if *pstSensorFunc)
@@ -958,6 +978,10 @@ FH_SINT32 API_ISP_Init(FH_VOID)
 	mode = g_isp.mode;
 	ret = ioctl(g_isp.isp_fd, ISP_IOC_SET_MODE, &mode);
 	fprintf(stderr, "[fh8632-ispv1] ioctl(SET_MODE=%u) = %d\n", mode, ret);
+	if (ret < 0) {
+		pthread_mutex_unlock(&g_lock);
+		return -1;
+	}
 
 	/* 2. Map ISPP (0xE8400000) & ISPF (0xE8500000) */
 	if (!g_isp.ispp) {
@@ -978,9 +1002,9 @@ FH_SINT32 API_ISP_Init(FH_VOID)
 		(void *)g_isp.ispp, r32(g_isp.ispp, 0x000),
 		(void *)g_isp.ispf, r32(g_isp.ispf, 0x000));
 
-	/* 3. Sub-allocate ISP DMA buffers from VMM pool */
+	/* 3. Sub-allocate ISP DMA buffers from VMM pool (8-pixel aligned RAW10 stride) */
 	g_isp.pool_off = 0;
-	frame10 = (g_isp.max_w * g_isp.max_h * 10u) >> 3;
+	frame10 = ((((g_isp.max_w + 7u) & ~7u) * 10u) >> 3) * g_isp.max_h;
 	if (ispv1_pool_alloc(&g_isp.lsc_buf,       LSC_BUF_SIZE, 65536) != 0 ||
 	    ispv1_pool_alloc(&g_isp.ispp_pkg,      0x1000u,        128) != 0 ||
 	    ispv1_pool_alloc(&g_isp.ispf_pkg,      0xa000u,        128) != 0 ||
@@ -1120,28 +1144,47 @@ FH_SINT32 API_ISP_Run(FH_VOID)
 {
 	uint32_t timeout_ms = 200u;
 	uint32_t stat_off = 0;
+	int fd;
 
+	pthread_mutex_lock(&g_lock);
 	if (!g_isp.inited || g_isp.paused || g_isp.isp_fd < 0) {
+		pthread_mutex_unlock(&g_lock);
 		usleep(20000);
 		return 0;
 	}
+	fd = g_isp.isp_fd;
+	pthread_mutex_unlock(&g_lock);
 
 	/* Wait for ISPF frame-done interrupt (up to 200 ms).
 	 * isp_fh8632v1.ko returns remaining jiffies (> 0) on wakeup, 0 on timeout, < 0 on error. */
-	if (ioctl(g_isp.isp_fd, ISP_IOC_WAIT_ISPF, &timeout_ms) <= 0)
+	int wr = ioctl(fd, ISP_IOC_WAIT_ISPF, &timeout_ms);
+	if (wr <= 0) {
+		if (wr < 0)
+			usleep(10000); /* avoid 100% CPU busy-spin on error/close */
 		return 0;
+	}
+
+	pthread_mutex_lock(&g_lock);
+	if (!g_isp.inited || g_isp.paused || g_isp.isp_fd < 0) {
+		pthread_mutex_unlock(&g_lock);
+		return 0;
+	}
 
 	/* Swap ping-pong stat buffer */
 	ioctl(g_isp.isp_fd, ISP_IOC_SWAP, 0);
 	(void)ioctl(g_isp.isp_fd, ISP_IOC_GET_STAT_OFF, &stat_off);
 
 	g_isp.frame_cnt++;
-	if (!g_isp.ae_en || !g_isp.ispf)
+	if (!g_isp.ae_en || !g_isp.ispf) {
+		pthread_mutex_unlock(&g_lock);
 		return 0;
+	}
 
 	/* Run clean-room AE/AWB every 2 frames (matches sensor exposure delay) */
-	if ((g_isp.frame_cnt % 2u) != 0u)
+	if ((g_isp.frame_cnt % 2u) != 0u) {
+		pthread_mutex_unlock(&g_lock);
 		return 0;
+	}
 
 	/* Read 9-zone AWB0 RGB statistics from ISPF+0x9b00 (9 zones x {R, G, B, cnt}).
 	 * Weight center zone (z==4) 2x for center-weighted AE metering. */
@@ -1165,8 +1208,10 @@ FH_SINT32 API_ISP_Run(FH_VOID)
 		}
 	}
 
-	if (rgb_cnt == 0 || luma_wtot == 0)
+	if (rgb_cnt == 0 || luma_wtot == 0) {
+		pthread_mutex_unlock(&g_lock);
 		return 0;
+	}
 
 	/* Linear 10-bit RGB averages (0..1023); subtract residual pedestal for accurate AWB ratio */
 	uint32_t r_avg = (uint32_t)(r_tot / rgb_cnt);
@@ -1215,7 +1260,6 @@ FH_SINT32 API_ISP_Run(FH_VOID)
 		}
 		new_intt = new_lines << 4;
 
-		pthread_mutex_lock(&g_lock);
 		if (new_intt != g_isp.ae_intt && g_isp.sensor && g_isp.sensor->set_intt) {
 			g_isp.sensor->set_intt(new_intt);
 			g_isp.ae_intt = new_intt;
@@ -1224,7 +1268,6 @@ FH_SINT32 API_ISP_Run(FH_VOID)
 			g_isp.sensor->set_gain(new_gain);
 			g_isp.ae_gain = new_gain;
 		}
-		pthread_mutex_unlock(&g_lock);
 	}
 
 	/* Clean-room damped Grey-World AWB when scene is not pitch black */
@@ -1238,23 +1281,26 @@ FH_SINT32 API_ISP_Run(FH_VOID)
 		g_isp.wb_r = (g_isp.wb_r * 3u + tgt_r) >> 2;
 		g_isp.wb_g = 0x200u;
 		g_isp.wb_b = (g_isp.wb_b * 3u + tgt_b) >> 2;
-		pthread_mutex_lock(&g_lock);
 		ispv1_apply_wb_gains(g_isp.wb_r, g_isp.wb_g, g_isp.wb_b);
-		pthread_mutex_unlock(&g_lock);
 	}
+	pthread_mutex_unlock(&g_lock);
 
 	return 0;
 }
 
 FH_SINT32 API_ISP_Pause(FH_VOID)
 {
+	pthread_mutex_lock(&g_lock);
 	g_isp.paused = 1;
+	pthread_mutex_unlock(&g_lock);
 	return 0;
 }
 
 FH_SINT32 API_ISP_Resume(FH_VOID)
 {
+	pthread_mutex_lock(&g_lock);
 	g_isp.paused = 0;
+	pthread_mutex_unlock(&g_lock);
 	return 0;
 }
 
@@ -1263,6 +1309,7 @@ FH_SINT32 API_ISP_Exit(FH_VOID)
 	pthread_mutex_lock(&g_lock);
 	g_isp.paused = 1;
 	g_isp.inited = 0;
+	g_isp.started = 0;
 	if (g_isp.ispp && g_isp.ispf) {
 		w32(g_isp.ispp, 0x064, 0u);
 		if (g_isp.ispp_pkg.vaddr)
@@ -1276,6 +1323,22 @@ FH_SINT32 API_ISP_Exit(FH_VOID)
 		ioctl(g_isp.isp_fd, ISP_IOC_STOP, 0);
 		close(g_isp.isp_fd);
 		g_isp.isp_fd = -1;
+	}
+	if (g_isp.ispp_map_base) {
+		munmap(g_isp.ispp_map_base, g_isp.ispp_map_len);
+		g_isp.ispp_map_base = NULL;
+		g_isp.ispp_map_len = 0;
+		g_isp.ispp = NULL;
+	}
+	if (g_isp.ispf_map_base) {
+		munmap(g_isp.ispf_map_base, g_isp.ispf_map_len);
+		g_isp.ispf_map_base = NULL;
+		g_isp.ispf_map_len = 0;
+		g_isp.ispf = NULL;
+	}
+	if (g_isp.mem_fd >= 0) {
+		close(g_isp.mem_fd);
+		g_isp.mem_fd = -1;
 	}
 	pthread_mutex_unlock(&g_lock);
 	return 0;
@@ -1346,53 +1409,87 @@ FH_SINT32 API_ISP_GetSaturation(ISP_SAT_CFG *pstSatCfg)
 
 FH_SINT32 API_ISP_SetMirrorAndflip(FH_BOOL mirror, FH_BOOL flip)
 {
+	int ret = 0;
+	pthread_mutex_lock(&g_lock);
 	g_isp.mirror = mirror ? 1 : 0;
 	g_isp.flip   = flip ? 1 : 0;
+	/* Fullhan isp_sensor_if ABI: bit 0 = flip (vertical), bit 1 = mirror (horizontal) */
 	if (g_isp.sensor && g_isp.sensor->set_flipmirror)
-		g_isp.sensor->set_flipmirror((FH_UINT32)((g_isp.flip << 1) | g_isp.mirror));
-	return 0;
+		ret = g_isp.sensor->set_flipmirror((FH_UINT32)((g_isp.mirror << 1) | g_isp.flip));
+	pthread_mutex_unlock(&g_lock);
+	return ret;
 }
 
 FH_SINT32 API_ISP_SetMirrorAndflipEx(FH_BOOL mirror, FH_BOOL flip, FH_UINT32 bayer)
 {
-	(void)bayer;
+	pthread_mutex_lock(&g_lock);
+	g_isp.vi_attr.enBayerType = (ISP_BAYER_TYPE)(bayer & 3u);
+	pthread_mutex_unlock(&g_lock);
 	return API_ISP_SetMirrorAndflip(mirror, flip);
 }
 
 FH_SINT32 API_ISP_GetMirrorAndflip(FH_BOOL *mirror, FH_BOOL *flip)
 {
+	pthread_mutex_lock(&g_lock);
 	if (mirror) *mirror = g_isp.mirror;
 	if (flip)   *flip   = g_isp.flip;
+	pthread_mutex_unlock(&g_lock);
 	return 0;
 }
 
 /* Additional API_ISP_* symbols lazily imported by libadvapi.so / libdbi.so / libdci.so */
 FH_SINT32 API_ISP_SetSensorIntt(FH_UINT32 intt)
 {
+	int ret = 0;
+	pthread_mutex_lock(&g_lock);
 	g_isp.ae_intt = intt;
-	return (g_isp.sensor && g_isp.sensor->set_intt) ? g_isp.sensor->set_intt(intt) : 0;
+	if (g_isp.sensor && g_isp.sensor->set_intt)
+		ret = g_isp.sensor->set_intt(intt);
+	pthread_mutex_unlock(&g_lock);
+	return ret;
 }
 
 FH_SINT32 API_ISP_SetSensorGain(FH_UINT32 gain)
 {
+	int ret = 0;
+	pthread_mutex_lock(&g_lock);
 	g_isp.ae_gain = gain;
-	return (g_isp.sensor && g_isp.sensor->set_gain) ? g_isp.sensor->set_gain(gain) : 0;
+	if (g_isp.sensor && g_isp.sensor->set_gain)
+		ret = g_isp.sensor->set_gain(gain);
+	pthread_mutex_unlock(&g_lock);
+	return ret;
 }
 
 FH_SINT32 API_ISP_SetSensorReg(FH_UINT16 addr, FH_UINT16 data)
 {
-	return (g_isp.sensor && g_isp.sensor->set_sns_reg) ? g_isp.sensor->set_sns_reg(addr, data) : 0;
+	int ret = 0;
+	pthread_mutex_lock(&g_lock);
+	if (g_isp.sensor && g_isp.sensor->set_sns_reg)
+		ret = g_isp.sensor->set_sns_reg(addr, data);
+	pthread_mutex_unlock(&g_lock);
+	return ret;
 }
 
 FH_SINT32 API_ISP_GetSensorReg(FH_UINT16 addr, FH_UINT16 *data)
 {
-	return (g_isp.sensor && g_isp.sensor->get_sns_reg) ? g_isp.sensor->get_sns_reg(addr, data) : 0;
+	int ret = 0;
+	pthread_mutex_lock(&g_lock);
+	if (g_isp.sensor && g_isp.sensor->get_sns_reg)
+		ret = g_isp.sensor->get_sns_reg(addr, data);
+	pthread_mutex_unlock(&g_lock);
+	return ret;
 }
 
 FH_SINT32 API_ISP_SetSensorFrameRate(int multiple)
 {
-	return (g_isp.sensor && g_isp.sensor->set_frame_height)
-		? g_isp.sensor->set_frame_height((FH_UINT32)multiple) : 0;
+	int ret = 0;
+	if (multiple <= 0)
+		return -1;
+	pthread_mutex_lock(&g_lock);
+	if (g_isp.sensor && g_isp.sensor->set_frame_height)
+		ret = g_isp.sensor->set_frame_height((FH_UINT32)multiple);
+	pthread_mutex_unlock(&g_lock);
+	return ret;
 }
 
 FH_SINT32 API_ISP_GetVIState(ISP_VI_STAT_S *pstStat)
@@ -1423,7 +1520,9 @@ FH_SINT32 API_ISP_GetApcCfg(ISP_APC_CFG *p) { if (p) memset(p, 0, sizeof(*p)); r
 FH_SINT32 API_ISP_AWBSendCmd(FH_UINT32 cmd, FH_VOID *p)
 {
 	(void)cmd; (void)p;
+	pthread_mutex_lock(&g_lock);
 	ispv1_apply_wb_gains(g_isp.wb_r, g_isp.wb_g, g_isp.wb_b);
+	pthread_mutex_unlock(&g_lock);
 	return 0;
 }
 FH_SINT32 API_ISP_AESendCmd(FH_UINT32 cmd, FH_VOID *p) { (void)cmd; (void)p; return 0; }

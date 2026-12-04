@@ -63,6 +63,11 @@ case "$1" in
 		killall cctv-fusslink 2>/dev/null || true
 		rm -f "$PIDF"
 		;;
+	restart)
+		"$0" stop
+		sleep 1
+		"$0" start
+		;;
 	status)
 		pidof cctv-fusslink >/dev/null 2>&1 && echo "cctv-fusslink: running" || { echo "cctv-fusslink: stopped"; exit 1; }
 		;;
