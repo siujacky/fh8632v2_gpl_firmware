@@ -1,0 +1,49 @@
+Dual License Notice — Xiaoyi Fullhan FH8632V2 Open Local Firmware (OpenIPC + Fuss-Cam v1.0)
+
+1. Original userspace code, clean-room FH8632V2 ISP v1 engine (`isp_fh8632v1/`),
+   clean-room MIS2008 sensor driver (`sensor_mis2008/`), Fuss-Cam hardware adapter
+   & patcher (`fuss_adapter/`), rootfs init scripts & overlay (`rootfs_overlay/`),
+   zero-flash SD initramfs (`sd_init/`), build/verification/SD-flasher scripts
+   (`scripts/`, `wpa_fh8632/`), and documentation (`README.md`, `docs/`,
+   `SECURITY_AUDIT.md`) are licensed under the MIT License (unless an individual
+   file specifies otherwise via its SPDX-License-Identifier header):
+
+   MIT License
+
+   Copyright (c) 2026 fh8632v2_gpl_firmware contributors
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+2. Linux kernel patches (`patches/linux/`) and the SSV6006C USB Wi-Fi kernel
+   driver patch (`patches/ssv6x5x/`) are derived from the Linux kernel (`3.0.8`,
+   OpenIPC `fh885x-v100` tree) and `paolosabatino/ssv6x5x` and are licensed under
+   the GNU General Public License, version 2 (GPL-2.0-only). See
+   `THIRD_PARTY_NOTICES.md` for exact upstream repositories, commits, and license
+   provenance for all bundled open-source components (`wpa_supplicant 2.12`
+   BSD-3-Clause, `libnl-tiny` LGPL-2.1, OpenIPC/Buildroot/BusyBox/Dropbear/musl,
+   mbedTLS 3.6.3 LTS Apache-2.0/GPL-2.0, and Fuss-Cam MIT).
+
+3. Prebuilt release images under `release/v1.0/` additionally bundle unmodified
+   generic SoC hardware enablement binaries required to boot and drive the
+   Fullhan FH8632V2 silicon (stock generic `mtd0` DDR bootstrap, stock generic
+   `mtd2` U-Boot 2010.06, ARC coprocessor RT-Thread DSP firmware
+   `rtthread_arc_FH8632.bin`, OpenIPC Fullhan media kernel modules, and
+   `ssv6x5x-sw.bin` Wi-Fi radio firmware). These remain subject to their
+   respective upstream copyrights/licenses and are distributed solely for
+   interoperability and hardware enablement on user-owned FH8632V2 devices.

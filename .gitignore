@@ -1,0 +1,26 @@
+# Build artifacts & temporary scratch files
+*.o
+*.a
+*.lo
+*.d
+!init.d/
+*.pyc
+__pycache__/
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
+*.swp
+
+# Never commit personal Wi-Fi configs, TLS keys, or unit-specific factory dumps
+wpa.conf
+wpa_supplicant.conf
+*.key
+*.pem
+*mtd6*
+*mtd7*
+*mfc*
+*conf.bin
+*full_flash*
+dump/
+scratch/

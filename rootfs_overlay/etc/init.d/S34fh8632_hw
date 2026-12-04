@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# S34fh8632_hw - Prepare FH8632V2 board directories, symlinks, pinmux, and Fuss-Cam persistence.
+
+start() {
+	# Bring up loopback interface early (required by cctv-tlsd -> 127.0.0.1:80/8081,
+	# onvifd -> 127.0.0.1:8080/image.jpg, and cctv-mediad -> 127.0.0.1:554)
+	ifconfig lo 127.0.0.1 netmask 255.0.0.0 up 2>/dev/null || ip link set lo up 2>/dev/null || true
+
+	mkdir -p /mnt/persist/cctv /mnt/persist/cctv/tls /run/fusslink /var/run /var/log/cctv /tmp
+	chmod 700 /mnt/persist/cctv/tls /run/fusslink 2>/dev/null || true
+	# Ensure default readable camera.conf exists so uid 65534 cctv-mediad accepts WSS clients on first boot
+	if [ ! -f /mnt/persist/cctv/camera.conf ]; then
+		printf 'mediad=1\n' > /mnt/persist/cctv/camera.conf 2>/dev/null || true
+		chmod 644 /mnt/persist/cctv/camera.conf 2>/dev/null || true
+	fi
+
+	# Ensure both /dev/watchdog and /dev/watchdog0 exist (fh_wdt registers /dev/watchdog; onvifd opens /dev/watchdog0)
+	if [ ! -e /dev/watchdog0 ] && [ -e /dev/watchdog ]; then
+		ln -s /dev/watchdog /dev/watchdog0
+	elif [ ! -e /dev/watchdog ] && [ -e /dev/watchdog0 ]; then
+		ln -s /dev/watchdog0 /dev/watchdog
+	fi
+
+	# Tell onvifd no legacy vendor app will calibrate PTZ (onvifd owns PTZ calibration)
+	: > /tmp/booted
+
+	# Exact FH8632V2 pinmux verified from factory lower_half_init.sh (PWM1/2/4/5 + PTZ H/V mux GPIO61 + coils)
+	if [ -w /proc/driver/pinctrl ]; then
+		for cmd in \
+			"mux,PWM1,PWM1,2" \
+			"mux,PWM2,PWM2,1" \
+			"mux,PWM4,PWM4,1" \
+			"mux,PWM5,PWM5,1" \
+			"dev,GPIO46,0,0" "mux,GPIO46,GPIO46,0" \
+			"dev,GPIO41,0,0" "mux,GPIO41,GPIO41,0" \
+			"dev,GPIO34,0,0" "mux,GPIO34,GPIO34,0" \
+			"dev,GPIO17,0,0" "mux,GPIO17,GPIO17,0" \
+			"dev,GPIO61,0,0" "mux,GPIO61,GPIO61,0"; do
+			echo "$cmd" > /proc/driver/pinctrl 2>/dev/null || true
+		done
+	fi
+
+	# Ensure unprivileged nobody (65534) exists for cctv-mediad / cctv-tlsd / cctv-fusslink
+	grep -q '^nobody:' /etc/passwd 2>/dev/null || echo 'nobody:x:65534:65534:nobody:/:/bin/false' >> /etc/passwd
+	grep -q '^nobody:' /etc/group  2>/dev/null || echo 'nobody:x:65534:' >> /etc/group
+
+	echo "[fh8632] board hardware prepared (OpenIPC + Fuss-Cam)"
+}
+
+case "$1" in
+	start) start ;;
+	stop)  ;;
+esac
+exit 0

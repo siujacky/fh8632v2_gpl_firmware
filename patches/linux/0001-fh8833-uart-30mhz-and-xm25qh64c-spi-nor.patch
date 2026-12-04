@@ -1,0 +1,29 @@
+diff --git a/drivers/mtd/devices/m25p80.c b/drivers/mtd/devices/m25p80.c
+index 81e14402..3bbe81d4 100755
+--- a/drivers/mtd/devices/m25p80.c
++++ b/drivers/mtd/devices/m25p80.c
+@@ -971,6 +971,7 @@ static const struct spi_device_id m25p_ids[] = {
+ 	M25P80_4_WIRE_ALL_SUPPORT) },
+ 	{ "XM25QH64A", INFO(0x207017, 0, 64 * 1024, 128, 0,
+ 	M25P80_4_WIRE_ALL_SUPPORT) },
++	{ "XM25QH64C", INFO(0x204017, 0, 64 * 1024, 128, 0, 0) },
+ 	
+ 	// BY25Q64AS 
+ 	{ "by25q64as", INFO(0x684017, 0, 64 * 1024, 128, 0, 0 )},
+diff --git a/drivers/tty/serial/fh_serial.h b/drivers/tty/serial/fh_serial.h
+index 888c8000..9c1729a8 100644
+--- a/drivers/tty/serial/fh_serial.h
++++ b/drivers/tty/serial/fh_serial.h
+@@ -142,7 +142,11 @@ enum {
+ 
+ };
+ 
+-#define 	UART_CLOCK_FREQ   	(16666667)   //15MHZ
++#ifdef CONFIG_ARCH_FH8833
++#define 	UART_CLOCK_FREQ   	(30000000)   //30MHZ FH8833/FH8632v2
++#else
++#define 	UART_CLOCK_FREQ   	(16666667)   //15MHZ FH8852/FH8856
++#endif
+ typedef enum enum_uart_baudrate{
+ 	BAUDRATE_9600   = (((UART_CLOCK_FREQ/9600)+8)/16),
+ 	BAUDRATE_19200  = (((UART_CLOCK_FREQ/19200)+8)/16),

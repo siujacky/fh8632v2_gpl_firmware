@@ -1,0 +1,70 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# S99fusslink - OpenIPC-compatible supervisor for cctv-fusslink (https://fuss-cam.us outbound TLS/WSS proxy).
+# Disabled by default (strict LAN air-gap) until /mnt/persist/cctv/fusslink.conf sets enabled=1.
+BIN=/usr/sbin/cctv-fusslink
+CONF=/mnt/persist/cctv/fusslink.conf
+WPA=/mnt/persist/cctv/wpa.conf
+RUNDIR=/run/fusslink
+SUPF=/var/run/cctv-fusslink.sup
+PIDF=/run/fusslink/pid
+STATF=/run/fusslink/status
+
+in_setup() { [ ! -s "$WPA" ] || [ "$(cat /tmp/net_mode 2>/dev/null)" = setup ]; }
+disabled() { [ "$({ sed -n 's/^enabled=\([01]\).*/\1/p' "$CONF"; } 2>/dev/null | sed -n '$p')" != 1 ]; }
+
+loops() {
+	for p in $(cat "$SUPF" 2>/dev/null); do
+		tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'S99fusslink' && echo "$p"
+	done
+}
+
+wait_station() {
+	while in_setup || disabled || [ "$(cat /tmp/net_mode 2>/dev/null)" != station ]; do
+		sleep 3
+	done
+	i=0
+	while [ $i -lt 20 ] && [ ! -s /etc/resolv.conf ]; do sleep 1; i=$((i + 1)); done
+	if [ "$(date +%s 2>/dev/null || echo 0)" -lt 1704067200 ]; then
+		busybox ntpd -n -q -p time.cloudflare.com -p pool.ntp.org >/dev/null 2>&1 &
+		NP=$!
+		j=0
+		while [ $j -lt 8 ] && kill -0 "$NP" 2>/dev/null; do sleep 1; j=$((j + 1)); done
+		kill "$NP" 2>/dev/null || true
+	fi
+}
+
+supervise() {
+	while true; do
+		wait_station
+		mkdir -p "$RUNDIR"
+		chown 65534:65534 "$RUNDIR" 2>/dev/null || true
+		chmod 700 "$RUNDIR"
+		( echo 800 > /proc/self/oom_score_adj 2>/dev/null || true
+		  exec nice -n 6 "$BIN" daemon --conf "$CONF" --status "$STATF" --pid "$PIDF" --rtsp 127.0.0.1:554 --uid 65534 ) 2>&1 | logger -t cctv-fusslink
+		sleep 3
+	done
+}
+
+case "$1" in
+	start)
+		[ -x "$BIN" ] || exit 0
+		[ -n "$(loops)" ] && exit 0
+		mkdir -p "$RUNDIR" /var/run /mnt/persist/cctv
+		chown 65534:65534 "$RUNDIR" 2>/dev/null || true
+		chmod 700 "$RUNDIR"
+		supervise </dev/null >/dev/null 2>&1 &
+		echo $! > "$SUPF"
+		echo "[fh8632] cctv-fusslink started (uid 65534, air-gap until enabled=1)"
+		;;
+	stop)
+		for p in $(loops); do kill "$p" 2>/dev/null; done
+		rm -f "$SUPF"
+		killall cctv-fusslink 2>/dev/null || true
+		rm -f "$PIDF"
+		;;
+	status)
+		pidof cctv-fusslink >/dev/null 2>&1 && echo "cctv-fusslink: running" || { echo "cctv-fusslink: stopped"; exit 1; }
+		;;
+esac
+exit 0

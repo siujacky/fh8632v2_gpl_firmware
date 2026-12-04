@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# S99mediad - OpenIPC-compatible supervisor for cctv-mediad (LAN MSE video, PCMU audio & 2-way talk on :8081).
+# Drops to uid 65534 (nobody); logs via BusyBox logger (no svlogd dependency).
+BIN=/usr/sbin/cctv-mediad
+CONF=/mnt/persist/cctv/camera.conf
+WPA=/mnt/persist/cctv/wpa.conf
+OFFF=/run/cctv-mediad.off
+SUPF=/var/run/cctv-mediad.sup
+
+in_setup() { [ ! -s "$WPA" ] || [ "$(cat /tmp/net_mode 2>/dev/null)" = setup ]; }
+disabled() { [ -e "$OFFF" ] || [ "$({ sed -n 's/^mediad=//p' "$CONF"; } 2>/dev/null | sed -n '$p')" = 0 ]; }
+
+loops() {
+	for p in $(cat "$SUPF" 2>/dev/null); do
+		tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'S99mediad' && echo "$p"
+	done
+}
+
+stop_daemon() { killall cctv-mediad 2>/dev/null || true; }
+
+supervise() {
+	while true; do
+		while in_setup || disabled; do sleep 3; done
+		( echo 800 > /proc/self/oom_score_adj 2>/dev/null || true
+		  exec nice -n 5 "$BIN" -p 8081 -r 127.0.0.1:554 -u 65534 ) 2>&1 | logger -t cctv-mediad
+		sleep 2
+	done
+}
+
+watch_setup() {
+	while true; do
+		sleep 5
+		if in_setup || disabled; then stop_daemon; fi
+	done
+}
+
+case "$1" in
+	start)
+		[ -x "$BIN" ] || exit 0
+		[ -n "$(loops)" ] && exit 0
+		mkdir -p /var/run
+		watch_setup </dev/null >/dev/null 2>&1 &
+		echo $! > "$SUPF"
+		supervise </dev/null >/dev/null 2>&1 &
+		echo $! >> "$SUPF"
+		echo "[fh8632] cctv-mediad started (ws :8081, uid 65534)"
+		;;
+	stop)
+		for p in $(loops); do kill "$p" 2>/dev/null; done
+		rm -f "$SUPF"
+		stop_daemon
+		;;
+	status)
+		pidof cctv-mediad >/dev/null 2>&1 && echo "cctv-mediad: running" || { echo "cctv-mediad: stopped"; exit 1; }
+		;;
+esac
+exit 0

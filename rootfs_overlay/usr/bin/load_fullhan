@@ -1,0 +1,112 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# load_fullhan - OpenIPC fh8833v100 / FH8632V2 media module loader with safe DDR partitioning
+# and verbose step-by-step bring-up diagnostics.
+
+if grep -qw nomedia /proc/cmdline 2>/dev/null; then
+	echo "[load_fullhan] skipped due to nomedia on kernel cmdline"
+	exit 0
+fi
+
+# Ensure kernel module logs are visible on serial console during bring-up
+echo 7 > /proc/sys/kernel/printk 2>/dev/null || true
+
+set_gpio() {
+	pin=$1
+	val=$2
+	if [ ! -d "/sys/class/gpio/GPIO${pin}" ] && [ ! -d "/sys/class/gpio/gpio${pin}" ]; then
+		echo "$pin" > /sys/class/gpio/export 2>/dev/null || true
+	fi
+	if [ -d "/sys/class/gpio/GPIO${pin}" ]; then
+		gdir="/sys/class/gpio/GPIO${pin}"
+	elif [ -d "/sys/class/gpio/gpio${pin}" ]; then
+		gdir="/sys/class/gpio/gpio${pin}"
+	else
+		return 1
+	fi
+	echo out > "$gdir/direction" 2>/dev/null || true
+	echo "$val" > "$gdir/value" 2>/dev/null || true
+}
+
+mem_layout() {
+	pool=0xA2400000,27584K
+	arc=0xA3EF0000
+	os_mb=$(awk 'BEGIN { RS = "[ \n]" }
+		/^mem=/ { n++; v = tolower($0) }
+		END {
+			if (n == 1 && v ~ /^mem=[0-9]+m(@(0|0x0+|0xa0000000))?$/) {
+				sub(/^mem=/, "", v); sub(/m.*$/, "", v); print v
+			}
+		}' "${LOAD_FULLHAN_CMDLINE:-/proc/cmdline}")
+	ddr_mbit=$(sed -n 's/^ddr_size[[:space:]]*:[[:space:]]*\([0-9][0-9]*\)Mbit$/\1/p' \
+		"${LOAD_FULLHAN_CHIP:-/proc/driver/chip}" 2>/dev/null)
+	case "$ddr_mbit" in
+		512)  ddr_mb=64 ;;
+		1024) ddr_mb=128 ;;
+		*)    ddr_mb=64 ;;
+	esac
+
+	if [ -z "$os_mb" ] || [ "$os_mb" -lt 16 ] || [ $((ddr_mb - 2 - os_mb)) -lt 8 ]; then
+		logger -s -t load_fullhan "mem=${os_mb:-?}M on ${ddr_mb} MB DDR: keeping safe default $pool"
+		return
+	fi
+
+	# Exact non-overlapping layout:
+	#   Linux OS : 0xA0000000 .. +(os_mb MiB)
+	#   VMM pool : +(os_mb MiB) .. top - 1 MiB - 64 KiB
+	#   VBus ring: top - 1 MiB - 64 KiB .. top - 1 MiB (64 KiB, ra)
+	#   ARC RTOS : top - 1 MiB .. top (1 MiB, fa = ra + 0x10000)
+	pool_kb=$(( (ddr_mb - 1 - os_mb) * 1024 - 64 ))
+	pool=$(printf '0x%X,%dK' $(((0xA00 + os_mb) << 20)) "$pool_kb")
+	arc=$(printf '0x%X' $(( ((0xA00 + ddr_mb - 1) << 20) - 0x10000 )))
+	logger -s -t load_fullhan "mem=${os_mb}M on ${ddr_mb} MB DDR -> vmm pool=$pool arc=$arc"
+}
+
+mem_layout
+echo "[load_fullhan] 1/9 modprobe vmm mmz=anonymous,0,$pool anony=1"
+modprobe vmm mmz=anonymous,0,"$pool" anony=1
+
+echo "[load_fullhan] 2/9 sensor reset GPIO13=0"
+set_gpio 13 0
+
+arc_ready() {
+	case "$(devmem "$1" 32 2>/dev/null)" in
+		0x*[1-9a-fA-F]*) return 0 ;;
+	esac
+	return 1
+}
+
+ra_hex=$(printf '0x%x' $((arc)))
+fa_hex=$(printf '0x%x' $((arc + 0x10000)))
+echo "[load_fullhan] 3/9 modprobe rtvbus ra=$ra_hex rs=65536 fn=rtthread_arc_FH8632.bin fa=$fa_hex"
+up=0
+if modprobe rtvbus ra="$ra_hex" rs=65536 fn=rtthread_arc_FH8632.bin fa="$fa_hex"; then
+	echo "[load_fullhan] 4/9 waiting for ARC ready..."
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		if arc_ready "$(printf '0x%x' $((arc + 0x7c)))" || arc_ready "$(printf '0x%x' $((arc + 0x807c)))"; then
+			up=1
+			break
+		fi
+		usleep 200000
+	done
+fi
+
+echo "[load_fullhan] 5/9 sensor reset GPIO13=1 (arc up=$up)"
+set_gpio 13 1
+
+if [ "$up" = 0 ]; then
+	echo "[load_fullhan] ERROR: ARC did not start, skipping media modules"
+	exit 1
+fi
+
+echo "[load_fullhan] 6/9 modprobe media_process"
+modprobe media_process
+echo "[load_fullhan] 7/9 modprobe isp + vpu"
+modprobe isp
+modprobe vpu vpu_mode=buf_0_2,buf_1_2
+echo "[load_fullhan] 8/9 modprobe enc + jpeg"
+modprobe enc enc_mode=texture_0_0,bgm_0_0,texture_1_0,bgm_1_0
+modprobe jpeg
+echo "[load_fullhan] 9/9 modprobe vbus_ac (skipping bgm on FH8632v2)"
+modprobe vbus_ac
+echo "[load_fullhan] ALL MEDIA MODULES LOADED OK"

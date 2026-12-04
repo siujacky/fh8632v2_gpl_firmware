@@ -1,0 +1,70 @@
+# OpenIPC majestic configuration for Xiaoyi FH8632V2 (MIS2008 MIPI + Fuss-Cam stack)
+# - HTTP on :8080 (internal JPEG snapshot for onvifd; onvifd owns :80, cctv-tlsd owns :443)
+# - RTSP on :554 (stream=0 1080p H.264, stream=1 360p H.264, PCMU 8 kHz + ONVIF backchannel)
+# - Built-in majestic ONVIF & watchdog disabled (owned cleanly by Fuss-Cam onvifd)
+# - Cloud / telemetry / HLS / MP4 / WebRTC disabled (zero outbound telemetry, low-RAM 36 MiB safe)
+system:
+  webPort: 8080
+  httpsPort: 0
+  buffer: 512
+  logLevel: WARNING
+  plugins: false
+  unsafe: true
+isp:
+  sensorConfig: /etc/sensors/mis2008_mipi_attr.hex
+  antiFlicker: 60
+image:
+  mirror: false
+  flip: false
+  contrast: 50
+  hue: 50
+  saturation: 50
+  luminance: 50
+video0:
+  enabled: true
+  codec: h264
+  size: 1920x1080
+  fps: 20
+  bitrate: 2048
+  rcMode: cbr
+  gopSize: 1.0
+video1:
+  enabled: true
+  codec: h264
+  size: 640x360
+  fps: 15
+  bitrate: 512
+  rcMode: cbr
+  gopSize: 1.0
+jpeg:
+  enabled: true
+  size: 1920x1080
+  qfactor: 75
+audio:
+  enabled: true
+  codec: ulaw
+  srate: 8000
+  volume: 60
+  outputEnabled: true
+rtsp:
+  enabled: true
+  port: 554
+  backchannel: true
+onvif:
+  enabled: false
+watchdog:
+  enabled: false
+mjpeg:
+  enabled: false
+hls:
+  enabled: false
+mp4:
+  enabled: false
+webrtc:
+  enabled: false
+records:
+  enabled: false
+cloud:
+  enabled: false
+telemetry:
+  enabled: false

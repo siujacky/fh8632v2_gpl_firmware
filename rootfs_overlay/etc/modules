@@ -1,0 +1,3 @@
+cfg80211
+mac80211
+ssv6x5x tu_stacfgpath=/lib/firmware/ssv6x5x-wifi.cfg tu_cfgfirmwarepath=/lib/firmware/

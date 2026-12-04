@@ -1,0 +1,43 @@
+From: fh8632v2_gpl_firmware
+Subject: [PATCH] wireless: fix AP client-join NULL deref on uninitialized station_info.assoc_req_ies
+
+In OpenIPC/linux branch fullhan-fh8852v100 (Linux 3.0.8), a vendor backport
+added NL80211_ATTR_IE emission to nl80211_send_station() checking only
+`if (sinfo->assoc_req_ies)` without testing `sinfo->filled & STATION_INFO_ASSOC_REQ_IES`.
+Meanwhile mac80211's sta_info_finish_insert() declares `struct station_info sinfo`
+on the stack without zero-initializing it, setting only `sinfo.filled = 0` and
+`sinfo.generation`. When any Wi-Fi client associates to an AP VIF, stack garbage
+in `sinfo.assoc_req_ies` is dereferenced by `__nla_put()` / `memcpy()`, causing
+an immediate kernel Oops that kills wpa_supplicant.
+
+Zero-initialize `sinfo` in sta_info_finish_insert() and guard `assoc_req_ies`
+emission in nl80211_send_station() with `STATION_INFO_ASSOC_REQ_IES`.
+
+---
+diff --git a/net/mac80211/sta_info.c b/net/mac80211/sta_info.c
+index ca7bf105..3ff633e8 100644
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -334,6 +334,7 @@ static int sta_info_finish_insert(struct sta_info *sta, bool async)
+ 	ieee80211_sta_debugfs_add(sta);
+ 	rate_control_add_sta_debugfs(sta);
+ 
++	memset(&sinfo, 0, sizeof(sinfo));
+ 	sinfo.filled = 0;
+ 	sinfo.generation = local->sta_generation;
+ 	cfg80211_new_sta(sdata->dev, sta->sta.addr, &sinfo, GFP_KERNEL);
+diff --git a/net/wireless/nl80211.c b/net/wireless/nl80211.c
+index 6496472e..749b115b 100644
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -2209,8 +2209,8 @@ static int nl80211_send_station(struct sk_buff *msg, u32 pid, u32 seq,
+ 	}
+ 	nla_nest_end(msg, sinfoattr);
+ 
+-	if (sinfo->assoc_req_ies)
+-	{
++	if ((sinfo->filled & STATION_INFO_ASSOC_REQ_IES) &&
++	    sinfo->assoc_req_ies && sinfo->assoc_req_ies_len) {
+ 		NLA_PUT(msg, NL80211_ATTR_IE, sinfo->assoc_req_ies_len,
+ 			sinfo->assoc_req_ies);
+ 	}

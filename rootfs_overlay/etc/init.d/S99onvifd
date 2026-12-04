@@ -1,0 +1,39 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# S99onvifd - Supervise Fuss-Cam onvifd (HTTP :80 Apple UI, ONVIF, PTZ, WS-Discovery, mDNS, Swagger, watchdog).
+BIN=/usr/sbin/onvifd
+SUPF=/var/run/onvifd.sup
+
+loops() {
+	for p in $(cat "$SUPF" 2>/dev/null); do
+		tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'S99onvifd' && echo "$p"
+	done
+}
+
+supervise() {
+	while true; do
+		FH8632_MAJESTIC_SNAP=1 ONVIF_IFACE=wlan0 "$BIN" 80 2>&1 | logger -t onvifd
+		sleep 2
+	done
+}
+
+case "$1" in
+	start)
+		[ -x "$BIN" ] || exit 0
+		[ -n "$(loops)" ] && exit 0
+		supervise </dev/null >/dev/null 2>&1 &
+		echo $! > "$SUPF"
+		echo "[fh8632] onvifd started (:80 Apple UI + ONVIF + PTZ + Swagger)"
+		;;
+	stop)
+		for p in $(loops); do kill "$p" 2>/dev/null; done
+		rm -f "$SUPF"
+		killall onvifd 2>/dev/null || true
+		;;
+	restart)
+		"$0" stop
+		sleep 1
+		"$0" start
+		;;
+esac
+exit 0

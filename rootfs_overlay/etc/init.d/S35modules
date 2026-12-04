@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# S35modules - Load Wi-Fi stack (cfg80211 -> mac80211 -> ssv6x5x USB 8065:6000) and wait briefly for wlan0.
+
+start() {
+	echo "[fh8632] loading kernel modules..."
+	[ -r /etc/modules ] || return 0
+	while read module args; do
+		case "$module" in
+			""|"#"*) continue ;;
+		esac
+		set -f
+		modprobe "$module" $args 2>&1 | logger -t modules
+		set +f
+	done < /etc/modules
+
+	# Give SSV6006C USB (8065:6000) up to 8 seconds to finish firmware download & expose wlan0
+	i=0
+	while [ $i -lt 16 ] && [ ! -d /sys/class/net/wlan0 ]; do
+		usleep 500000 2>/dev/null || sleep 1
+		i=$((i + 1))
+	done
+	if [ -d /sys/class/net/wlan0 ]; then
+		echo "[fh8632] wlan0 ready ($(cat /sys/class/net/wlan0/address 2>/dev/null))"
+	else
+		echo "[fh8632] WARNING: wlan0 not yet present after 8 s (USB Wi-Fi still enumerating?)"
+	fi
+}
+
+case "$1" in
+	start) start ;;
+	stop)  ifconfig wlan0 down 2>/dev/null || true ;;
+esac
+exit 0

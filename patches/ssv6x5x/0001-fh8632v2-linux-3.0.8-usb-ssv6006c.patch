@@ -1,0 +1,491 @@
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/config.mak b/config.mak
+--- a/config.mak	2026-12-03 21:28:12.285574888 -0600
++++ b/config.mak	2026-12-03 21:28:33.286382565 -0600
+@@ -2,7 +2,7 @@
+ KVERSION="`uname -r`"
+ #DRVPATH=/lib/modules/$(KVERSION)/kernel/drivers/net/wireless/ssv6200
+ DRVPATH=kernel/drivers/net/wireless/ssv6200
+-KCFLAG += -Werror
++#KCFLAG += -Werror
+ #EXTRA_CFLAGS := -I$(KBUILD_TOP) -I$(KBUILD_TOP)/include
+ EXTRA_CFLAGS := -I$(KBUILD_TOP) 
+ EXTRA_CFLAGS += -I$(KBUILD_TOP)/include 
+@@ -18,7 +18,7 @@
+ 
+ # use for debug
+ ccflags-y += -DCONFIG_IRQ_DEBUG_COUNT
+-ccflags-y += -DCONFIG_SSV6XXX_DEBUGFS
++#ccflags-y += -DCONFIG_SSV6XXX_DEBUGFS
+ #### end of move from  common mak
+ 
+ 
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/config_common.mak b/config_common.mak
+--- a/config_common.mak	2026-12-03 21:28:12.285574888 -0600
++++ b/config_common.mak	2026-12-03 21:28:33.286382565 -0600
+@@ -14,7 +14,7 @@
+ ###########################################################################
+ # Compiler options                                                        #
+ ###########################################################################
+-ccflags-y += -Werror
++#ccflags-y += -Werror
+ 
+ # Enable -g to help debug. Deassembly from .o to .S would help to track to 
+ # the problomatic line from call stack dump.
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/hwif/usb/usb.c b/hwif/usb/usb.c
+--- a/hwif/usb/usb.c	2026-12-03 21:28:12.289598688 -0600
++++ b/hwif/usb/usb.c	2026-12-04 12:27:58.084297124 -0600
+@@ -21,6 +21,7 @@
+ #include <linux/kref.h>
+ #include <linux/uaccess.h>
+ #include <linux/usb.h>
++#include <linux/reboot.h>
+ #include <linux/mutex.h>
+ #include <linux/platform_device.h>
+ #include <linux/version.h>
+@@ -876,6 +877,7 @@
+     .disable_hub_initiated_lpm = 0,
+ #endif
+ };
++static struct notifier_block ssv_usb_reboot_nb;
+ #if (defined(CONFIG_SSV_SUPPORT_ANDROID)||defined(CONFIG_SSV_BUILD_AS_ONE_KO))
+ int ssv6xxx_usb_init(void)
+ #else
+@@ -883,6 +885,7 @@
+ #endif
+ {
+     printk(KERN_INFO "ssv6xxx_usb_init\n");
++    register_reboot_notifier(&ssv_usb_reboot_nb);
+     return usb_register(&ssv_usb_driver);
+ }
+ static int ssv_usb_do_device_exit(struct device *d, void *arg)
+@@ -892,19 +895,37 @@
+     u32 regval;
+     int ret;
+     if (glue != NULL) {
+-        printk(KERN_INFO "ssv_usb_do_device_exit: JUMP to ROM\n");
+-        ret = __ssv6xxx_usb_read_reg(glue, 0xc000001c, &regval);
+-        if (__ssv6xxx_usb_write_reg(glue, 0xc000001c, (regval & 0xfeffffff)));
+-        ret = __ssv6xxx_usb_read_reg(glue, 0xc00000ec, &regval);
+-        if (__ssv6xxx_usb_write_reg(glue, 0xc00000ec, (regval & 0xffffefff)));
+-        ret = __ssv6xxx_usb_read_reg(glue, 0xc00000e8, &regval);
+-        if (__ssv6xxx_usb_write_reg(glue, 0xc00000e8, (regval | 0x00000004)));
+-        ret = __ssv6xxx_usb_read_reg(glue, 0xc000001c, &regval);
+-        if (__ssv6xxx_usb_write_reg(glue, 0xc000001c, (regval | 0x01000000)));
++        if (glue->p_wlan_data && glue->p_wlan_data->jump_to_rom && glue->p_wlan_data->usb_param) {
++            printk(KERN_INFO "ssv_usb_do_device_exit: SSV6006C jump_to_rom\n");
++            glue->p_wlan_data->jump_to_rom(glue->p_wlan_data->usb_param);
++        } else {
++            printk(KERN_INFO "ssv_usb_do_device_exit: JUMP to ROM\n");
++            ret = __ssv6xxx_usb_read_reg(glue, 0xc000001c, &regval);
++            if (__ssv6xxx_usb_write_reg(glue, 0xc000001c, (regval & 0xfeffffff)));
++            ret = __ssv6xxx_usb_read_reg(glue, 0xc00000ec, &regval);
++            if (__ssv6xxx_usb_write_reg(glue, 0xc00000ec, (regval & 0xffffefff)));
++            ret = __ssv6xxx_usb_read_reg(glue, 0xc00000e8, &regval);
++            if (__ssv6xxx_usb_write_reg(glue, 0xc00000e8, (regval | 0x00000004)));
++            ret = __ssv6xxx_usb_read_reg(glue, 0xc000001c, &regval);
++            if (__ssv6xxx_usb_write_reg(glue, 0xc000001c, (regval | 0x01000000)));
++        }
+     }
+     msleep(50);
+     return 0;
+ }
++
++static int ssv_usb_reboot_notify(struct notifier_block *nb, unsigned long action, void *data)
++{
++    if (action == SYS_RESTART || action == SYS_HALT || action == SYS_POWER_OFF) {
++        if (driver_for_each_device(&ssv_usb_driver.drvwrap.driver, NULL,
++                                   NULL, ssv_usb_do_device_exit)) {};
++    }
++    return NOTIFY_DONE;
++}
++
++static struct notifier_block ssv_usb_reboot_nb = {
++    .notifier_call = ssv_usb_reboot_notify,
++};
+ #if (defined(CONFIG_SSV_SUPPORT_ANDROID)||defined(CONFIG_SSV_BUILD_AS_ONE_KO))
+ void ssv6xxx_usb_exit(void)
+ #else
+@@ -913,6 +934,7 @@
+ {
+     if (driver_for_each_device(&ssv_usb_driver.drvwrap.driver, NULL,
+                                NULL, ssv_usb_do_device_exit)) {};
++    unregister_reboot_notifier(&ssv_usb_reboot_nb);
+     printk(KERN_INFO "ssv6xxx_usb_exit\n");
+     usb_deregister(&ssv_usb_driver);
+ }
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/image/ssv6x5x-wifi.cfg b/image/ssv6x5x-wifi.cfg
+--- a/image/ssv6x5x-wifi.cfg	1969-12-31 18:00:00.000000000 -0600
++++ b/image/ssv6x5x-wifi.cfg	2026-12-04 12:28:12.482843911 -0600
+@@ -0,0 +1,121 @@
++############################################################
++# ROCKCHIP RK3X28 & RK322X
++# WIFI-CONFIGURATION
++##################################################
++
++# hw_mac = 00:a5:b5:30:36:20
++# hw_mac_2 = 00:a5:b5:30:36:21
++##################################################
++# Firmware setting
++# Priority.1 insmod parameter "cfgfirmwarepath"
++# Priority.2 firmware_path
++# Priority.3 default firmware
++##################################################
++firmware_path = /lib/firmware/
++
++############################################################
++# MAC address
++#
++# Priority 1. From wifi.cfg [ hw_mac & hw_mac_2 ]
++#
++# Priority 2. From e-fuse[ON/OFF switch by wifi.cfg]
++#
++# Priority 3. From insert module parameter
++#
++# Priority 4. From external file path
++#   path only support some special charater "_" ":" "/" "." "-"
++#
++# Priority 5. Default[Software mode]
++#
++#   0. => 00:33:33:33:33:33
++#   1. => Always random
++#   2. => First random and write to file[Default path mac_output_path]
++#
++############################################################
++#ignore_efuse_mac = 1
++#mac_address_path = /xxxx/xxxx
++#mac_address_mode = 2
++#mac_output_path = /data/wifimac
++
++##################################################
++# Hardware setting
++#
++#volt regulator(DCDC-0 LDO-1)
++#
++##################################################
++xtal_clock = 24
++volt_regulator = 1
++
++##################################################
++# Default channel after wifi on
++# value range: [1 ~ 14]
++##################################################
++#def_chan = 6
++##################################################
++# Hardware Capability Settings:
++##################################################
++hw_cap_ampdu_rx = on
++hw_cap_ampdu_tx = on
++hw_cap_tdls = on
++hw_cap_5ghz = on
++
++use_wpa2_only = 1
++##################################################
++# TX power level setting [0-14]
++# The larger the number the smaller the TX power
++# 0 - The maximum power
++# 1 level = -0.5db
++#
++# 6051Z .. 4 or 4
++# 6051Q .. 2 or 5
++# 6051P .. 0 or 0
++#
++##################################################
++wifi_tx_gain_level_b = 2
++wifi_tx_gain_level_gn = 5
++
++##################################################
++# Import extenal configuration(UP to 64 groups)
++# example:
++#    register = CE010010:91919191
++#    register = 00CC0010:00091919
++##################################################
++
++##################################################
++# The AP RSSI signal is less than -88dbm complement signal to -88dbm
++##################################################
++#beacon_rssi_minimal = 88
++
++##################################################
++# Direct Ack Threshold Settings:
++##################################################
++directly_ack_low_threshold = 64
++directly_ack_high_threshold = 512
++
++##################################################
++# txrxboost Threshold Settings:
++##################################################
++#txrxboost_low_threshold = 999
++#txrxboost_high_threshold = 999
++
++# Disable the p2p0 interface. We don't really need it for general purpose
++# uses, but can be enabled back if required.
++hw_cap_p2p = off
++
++online_reset = 0x00f
++
++#################################################
++#	DOMAIN_FCC = 0,
++#	DOMAIN_china,
++#	DOMAIN_ETSI,
++#	DOMAIN_Japan,
++#	DOMAIN_Japan2,
++#	DOMAIN_Israel,
++#	DOMAIN_Korea,
++#	DOMAIN_North_America,
++#	DOMAIN_Singapore,
++# DOMAIN_Taiwan,
++# DOMAIN_other = 0xff,
++################################################
++
++#	domain = 1
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/include/ssv_conf_parser.h b/include/ssv_conf_parser.h
+--- a/include/ssv_conf_parser.h	2026-12-03 21:28:12.301670087 -0600
++++ b/include/ssv_conf_parser.h	2026-12-03 21:29:11.797942963 -0600
+@@ -1,14 +1,9 @@
+ #ifndef __SSV_CONF_PARSER_H__
+ #define __SSV_CONF_PARSER_H__
+ char const *conf_parser[] = {
+-"CONFIG_SSV_SUPPORT_ANDROID",
++"CONFIG_SSV_BUILD_AS_ONE_KO",
+ "CONFIG_FW_ALIGNMENT_CHECK",
+-"CONFIG_PLATFORM_SDIO_OUTPUT_TIMING_3",
+-"CONFIG_PLATFORM_SDIO_BLOCK_SIZE_128",
+-"MULTI_THREAD_ENCRYPT",
+-"KTHREAD_BIND",
+ "CONFIG_SSV_RSSI",
+-"CONFIG_SSV_VENDOR_EXT_SUPPORT",
+ "__CHECK_ENDIAN__",
+ "SSV_SUPPORT_HAL",
+ "SSV_SUPPORT_SSV6006",
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/smac/dev.c b/smac/dev.c
+--- a/smac/dev.c	2026-12-03 21:28:12.309717686 -0600
++++ b/smac/dev.c	2026-12-04 12:26:59.612637115 -0600
+@@ -3576,6 +3576,13 @@
+             _if_set_apmode(hw, vif);
+         else {
+             u8 null_addr[6]= {0, 0, 0, 0, 0, 0};
++            if (sc->bq4_dtim) {
++                sc->bq4_dtim = false;
++                ssv6200_release_bcast_frame_res(sc, vif);
++                SSV_UNHALT_MNGQ_UNTIL_DTIM(sc->sh);
++            }
++            if (sc->ap_vif == vif || sc->beacon_usage || sc->enable_beacon)
++                ssv6xxx_beacon_release(sc);
+             sc->ap_vif = NULL;
+             SSV_SET_BSSID(sc->sh, null_addr, vif_priv->vif_idx);
+             SSV_SET_OP_MODE(sc->sh, SSV6XXX_OPMODE_STA, vif_priv->vif_idx);
+@@ -3609,7 +3616,7 @@
+ #ifdef CONFIG_SSV6XXX_DEBUGFS
+         ssv6xxx_debugfs_remove_interface(sc, vif);
+ #endif
+-        if (vif->type == NL80211_IFTYPE_AP) {
++        if (vif->type == NL80211_IFTYPE_AP || sc->ap_vif == vif || sc->bq4_dtim || sc->beacon_usage) {
+             if (sc->bq4_dtim) {
+                 sc->bq4_dtim = false;
+                 ssv6200_release_bcast_frame_res(sc, vif);
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/smac/hal/ssv6006c/ssv6006_phy.c b/smac/hal/ssv6006c/ssv6006_phy.c
+--- a/smac/hal/ssv6006c/ssv6006_phy.c	2026-12-03 21:28:12.321789085 -0600
++++ b/smac/hal/ssv6006c/ssv6006_phy.c	2026-12-03 21:30:00.276016479 -0600
+@@ -344,6 +344,9 @@
+     drate_idx_tmp = (u8*) drate_idx;
+     for (i = 0; i < SSV6006RC_MAX_RATE_SERIES; i++) {
+         *drate_idx_tmp = 0;
++        #ifndef IEEE80211_TX_CTL_NO_CCK_RATE
++#define IEEE80211_TX_CTL_NO_CCK_RATE 0
++#endif
+         if ((info->band == INDEX_80211_BAND_5GHZ) || (info->control.vif->p2p == true)||(info->flags & IEEE80211_TX_CTL_NO_CCK_RATE)) {
+             *drate_idx_tmp = (SSV6006RC_G_MODE << SSV6006RC_PHY_MODE_SFT) | (SSV6006RC_G_6M << SSV6006RC_RATE_SFT);
+         }
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/smac/init.c b/smac/init.c
+--- a/smac/init.c	2026-12-03 21:28:12.325812885 -0600
++++ b/smac/init.c	2026-12-03 21:29:31.747969599 -0600
+@@ -346,8 +346,12 @@
+ #endif
+     }
+     if (sh->cfg.hw_caps & SSV6200_HW_CAP_TDLS) {
++        #ifdef WIPHY_FLAG_SUPPORTS_TDLS
+         hw->wiphy->flags |= WIPHY_FLAG_SUPPORTS_TDLS;
++#endif
++        #ifdef WIPHY_FLAG_TDLS_EXTERNAL_SETUP
+         hw->wiphy->flags |= WIPHY_FLAG_TDLS_EXTERNAL_SETUP;
++#endif
+         dev_dbg(sh->sc->dev, "TDLS function enabled in sta.cfg");
+     }
+     hw->queues = 4;
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/ssv6x5x-generic-wlan.c b/ssv6x5x-generic-wlan.c
+--- a/ssv6x5x-generic-wlan.c	2026-12-03 21:28:12.353979483 -0600
++++ b/ssv6x5x-generic-wlan.c	2026-12-03 21:30:27.823285750 -0600
+@@ -1,119 +1,30 @@
+-/*
+- * Copyright (c) 2015 iComm-semi Ltd.
+- *
+- * This program is free software: you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License as published by
+- * the Free Software Foundation, either version 3 of the License, or
+- * (at your option) any later version.
+- * This program is distributed in the hope that it will be useful, but
+- * WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+- * See the GNU General Public License for more details.
+- * You should have received a copy of the GNU General Public License
+- * along with this program. If not, see <http://www.gnu.org/licenses/>.
+- */
+-
+ #include <linux/irq.h>
+ #include <linux/version.h>
+ #include <linux/module.h>
+ #include <linux/vmalloc.h>
++#include <linux/platform_device.h>
+ #include <linux/gpio.h>
++#include <linux/pm_runtime.h>
+ #include <linux/mmc/host.h>
+ #include <linux/delay.h>
+-#include <linux/regulator/consumer.h>
+-#include <asm/io.h>
+-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0))
+-#include <linux/printk.h>
+-#include <linux/err.h>
+-#else
+-#include <config/printk.h>
+-#endif
+-extern int rockchip_wifi_power(int on);
+-extern int rockchip_wifi_set_carddetect(int val);
+-#ifdef ROCKCHIP_WIFI_AUTO_SUPPORT
+-extern char wifi_chip_type_string[];
+-#endif
+-#define GPIO_REG_WRITEL(val,reg) \
+- do { \
+-  __raw_writel(val, CTL_PIN_BASE + (reg)); \
+- } while (0)
+-static int g_wifidev_registered = 0;
++#include <linux/semaphore.h>
++#include <linux/skbuff.h>
++
+ extern int tu_ssvdevice_init(void);
+ extern void tu_ssvdevice_exit(void);
+-extern int ssv6xxx_get_dev_status(void);
+-#ifdef CONFIG_SSV_SUPPORT_AES_ASM
+-extern int aes_init(void);
+-extern void aes_fini(void);
+-extern int sha1_mod_init(void);
+-extern void sha1_mod_fini(void);
+-#endif
+-void ssv_wifi_power(void)
+-{
+-//rockchip_wifi_set_carddetect(0);
+-//msleep(50);
+-//rockchip_wifi_power(0);
+-//msleep(50);
+-//rockchip_wifi_power(1);
+-//msleep(50);
+-//rockchip_wifi_set_carddetect(1);
+-    msleep(150);
+-}
+-int initWlan(void)
+-{
+-    int ret = 0;
+-    int time = 5;
+-    ssv_wifi_power();
+-    msleep(120);
+-    g_wifidev_registered = 1;
+-    ret = tu_ssvdevice_init();
+-    while(time-- > 0) {
+-        msleep(1000);
+-        // TODO: fix this!
+-        //if(ssv6xxx_get_dev_status() == 1)
+-        break;
+-        printk("%s : Retry to carddetect\n",__func__);
+-        ssv_wifi_power();
+-    }
+-#ifdef ROCKCHIP_WIFI_AUTO_SUPPORT
+-    if (!ret) {
+-        strcpy(wifi_chip_type_string, "ssv6051");
+-        printk(KERN_INFO "wifi_chip_type_string : %s\n",wifi_chip_type_string);
+-    }
+-#endif
+-    return ret;
+-}
+-void exitWlan(void)
+-{
+-    if (g_wifidev_registered) {
+-        tu_ssvdevice_exit();
+-        msleep(50);
+-#ifndef ROCKCHIP_WIFI_AUTO_SUPPORT
+-        rockchip_wifi_set_carddetect(0);
+-#endif
+-        rockchip_wifi_power(0);
+-        g_wifidev_registered = 0;
+-    }
+-    return;
+-}
+-static __init int tu_generic_wifi_init_module(void)
++
++static int __init tu_generic_wifi_init_module(void)
+ {
+-#ifdef CONFIG_SSV_SUPPORT_AES_ASM
+-    sha1_mod_init();
+-    aes_init();
+-#endif
+-    return initWlan();
++	printk(KERN_INFO "ssv6x5x: initWlan (FH8632V2 USB SSV6006C)\n");
++	return tu_ssvdevice_init();
+ }
+-static __exit void tu_generic_wifi_exit_module(void)
++
++static void __exit tu_generic_wifi_exit_module(void)
+ {
+-#ifdef CONFIG_SSV_SUPPORT_AES_ASM
+-    aes_fini();
+-    sha1_mod_fini();
+-#endif
+-    msleep(100);
+-    exitWlan();
++	printk(KERN_INFO "ssv6x5x: exitWlan\n");
++	tu_ssvdevice_exit();
+ }
+-EXPORT_SYMBOL(tu_generic_wifi_init_module);
+-EXPORT_SYMBOL(tu_generic_wifi_exit_module);
++
+ module_init(tu_generic_wifi_init_module);
+ module_exit(tu_generic_wifi_exit_module);
+ 
+diff -ruN '--exclude=.git' '--exclude=*.o' '--exclude=*.ko' '--exclude=*.cmd' '--exclude=*.mod.c' '--exclude=*.order' '--exclude=Module.symvers' '--exclude=.tmp_versions' '--exclude=*.unstripped.ko' '--exclude=*.bak' '--exclude=ssv_version.h' a/ssv6x5x.cfg b/ssv6x5x.cfg
+--- a/ssv6x5x.cfg	2026-12-03 21:28:12.353979483 -0600
++++ b/ssv6x5x.cfg	2026-12-03 21:29:10.493727771 -0600
+@@ -1,35 +1,3 @@
+-############################################################
+-# RK322x
+-############################################################
+-
+-ccflags-y += -DCONFIG_SSV_SUPPORT_ANDROID
+-#ccflags-y += -DCONFIG_SSV_SUPPORT_AES_ASM
++ccflags-y += -DCONFIG_SSV_BUILD_AS_ONE_KO
+ ccflags-y += -DCONFIG_FW_ALIGNMENT_CHECK
+-ccflags-y += -DCONFIG_PLATFORM_SDIO_OUTPUT_TIMING=3
+-ccflags-y += -DCONFIG_PLATFORM_SDIO_BLOCK_SIZE=128
+-ccflags-y += -DMULTI_THREAD_ENCRYPT
+-ccflags-y += -DKTHREAD_BIND
+-#ccflags-y += -DROCKCHIP_WIFI_AUTO_SUPPORT
+ ccflags-y += -DCONFIG_SSV_RSSI
+-ccflags-y += -DCONFIG_SSV_VENDOR_EXT_SUPPORT
+-
+-#
+-##ccflags-y += -DCONFIG_SSV_SUPPORT_ANDROID
+-#ccflags-y += -DCONFIG_SSV_BUILD_AS_ONE_KO
+-##ccflags-y += -DCONFIG_SSV_SUPPORT_AES_ASM
+-#ccflags-y += -DCONFIG_FW_ALIGNMENT_CHECK
+-#ccflags-y += -DCONFIG_PLATFORM_SDIO_OUTPUT_TIMING=3
+-#ccflags-y += -DCONFIG_PLATFORM_SDIO_BLOCK_SIZE=128
+-##ccflags-y += -DMULTI_THREAD_ENCRYPT
+-##ccflags-y += -DKTHREAD_BIND
+-##ccflags-y += -DROCKCHIP_WIFI_AUTO_SUPPORT
+-#ccflags-y += -DCONFIG_SSV_RSSI
+-
+-############################################################
+-# Compiler path
+-############################################################
+-SSV_CROSS = $(ANDROID_BUILD_TOP)/prebuilts/gcc/linux-x86/arm/arm-eabi-4.6/bin/arm-eabi-
+-SSV_KERNEL_PATH = $(ANDROID_BUILD_TOP)/kernel
+-SSV_ARCH = arm
+-KMODDESTDIR = $(MODDESTDIR)
+-
