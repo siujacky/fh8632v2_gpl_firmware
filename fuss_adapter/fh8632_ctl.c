@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
         const char *dev = !strcmp(argv[2], "pan")  ? "/dev/stepper1" :
                           !strcmp(argv[2], "tilt") ? "/dev/stepper0" : NULL;
         if (!dev) { usage(); return 2; }
-        long steps = 0, us_l = 1500;
+        long steps = 0, us_l = FH8632_PAN_CAL_US;
         if (parse_long_strict(argv[3], &steps) != 0) {
             fprintf(stderr, "invalid steps: %s\n", argv[3]);
             return 2;

@@ -168,6 +168,7 @@ try:
             break
         time.sleep(0.15)
     assert pst.get("ptz_calibrated"), f"PTZ auto-calibration did not finish: {pst}"
+    assert abs(pst["home"][0] - (-0.10)) < 0.01 and abs(pst["home"][1] - (-0.80)) < 0.01, f"bad stock home: {pst}"
     print(f"  PASS E2E PTZ auto-calibration completed on FH8632V2 stepper backend: {pst}")
 
     # 4. POST /api/ptz absolute move & verify position moves cleanly

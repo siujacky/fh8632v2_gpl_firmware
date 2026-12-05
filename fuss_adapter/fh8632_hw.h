@@ -38,9 +38,22 @@
 #define FH8632_GPIO_TILT_C      34  /* PAD17 */
 #define FH8632_GPIO_TILT_D      17  /* PAD18 */
 
-/* Factory PTZ travel spans from hw_info (hw23_26_x_step=3680, hw27_30_y_step=1040) */
-#define FH8632_PAN_TOTAL_STEPS  3680L
-#define FH8632_TILT_TOTAL_STEPS 1040L
+/*
+ * Factory PTZ calibration settings extracted from stock Xiaoyi hw_ver + dispatch + dmesg:
+ *   hw[23:27]="3680" -> Pan travel = 3680 half-steps (460 x 8-phase PWM cycles)
+ *   hw[27:31]="1040" -> Tilt travel = 1040 half-steps (130 x 8-phase GPIO cycles; hw[55:57]="99")
+ *   hw[47]='9'       -> Pan speed = 10 ms/cycle = 1250 us/half-step (4.60 s full sweep)
+ *   hw[57:60]="115"  -> Tilt speed = 1180 us/half-step UP (+30 us vs gravity), 1150 us DOWN
+ *   hw[10:12]="55"   -> Default Pan home = 55% from RIGHT stop (253 pulses = -0.10 normalized)
+ *   hw[9]='1'        -> Default Tilt home = 10% above DOWN/level stop (-0.80 normalized)
+ */
+#define FH8632_PAN_TOTAL_STEPS   3680L
+#define FH8632_TILT_TOTAL_STEPS  1040L
+#define FH8632_PAN_CAL_US        1250u
+#define FH8632_TILT_UP_US_MIN    1180u
+#define FH8632_TILT_DOWN_US_MIN  1150u
+#define FH8632_HOME_PAN_NORM     (-0.10)
+#define FH8632_HOME_TILT_NORM    (-0.80)
 
 /* Maximum JPEG snapshot size accepted from majestic (matches onvifd SNAP_MAX) */
 #define FH8632_SNAP_MAX_BYTES   (1024u << 10)

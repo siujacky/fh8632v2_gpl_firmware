@@ -22,7 +22,7 @@
 | **Sensor** | `MIS2008` `1920×1080 @ 20 fps`, `GRBG` Bayer, 2-lane MIPI CSI-2 (`i2c-0` `0x30`, reset `GPIO13`) |
 | **ISP** | Fullhan ISP v1 (`ISPP @ 0xE8400000` IRQ 7, `ISPF @ 0xE8500000` IRQ 8) |
 | **Wi-Fi** | iComm-semi `SSV6006C` internal USB (`8065:6000`, `ssv6x5x.ko`, STA + AP mode via `wpa_supplicant 2.12`) |
-| **PTZ Steppers** | **Dual independent motors:** Pan (`3680` half-steps) via `/dev/fh_pwm` (`PWM1/2/4/5`, `>= 10 ms` cycle, 37.5% duty); Tilt (`1040` half-steps) via 4-GPIO 8-phase half-step wave (`GPIO46/41/34/17`, `>= 1150 us`/step, coils de-energized on stop) |
+| **PTZ Steppers** | **Dual independent motors:** Pan (`3680` half-steps) via `/dev/fh_pwm` (`PWM1/2/4/5`, `1250 us`/step = `10 ms` cycle, 37.5% duty); Tilt (`1040` half-steps) via 4-GPIO 8-phase half-step wave (`GPIO46/41/34/17`, `1180 us` UP / `1150 us` DOWN, coils de-energized on stop); stock home defaults `def_x=55%` (`-0.10`), `def_y=10%` (`-0.80`) |
 | **Watchdog** | Synopsys DesignWare `fh_wdt.0` (`/dev/watchdog0 -> /dev/watchdog`, `60 s` timeout, fed every `5 s`) |
 | **Kernel** | OpenIPC `fh8833v100` Linux `3.0.8` (`XM25QH64C` SPI NOR + `30 MHz` FH8833 UART clock) |
 | **UART Console** | `115200 8N1` (`ttyS0`, 3.3 V TTL); U-Boot interrupt key: **`E`** |
@@ -40,7 +40,7 @@
 
 ### Step 2: Auto-Flash on Power-On
 1. Power off the camera, insert the microSD card, and power on.
-2. **Do not unplug power for ~2 minutes.** Stock U-Boot (`auto_update_fw`) detects `one_fh8632.bin`, checks offset `+0x08` (`0x6B132E85 != 0x640FF534` factory timestamp, and `!= 0x6B132E83` / `0x6B132E84` so earlier v1.0 / v1.0.1 units also auto-upgrade cleanly), erases & writes `0x000000–0x7DFFFF`, and automatically reboots.
+2. **Do not unplug power for ~2 minutes.** Stock U-Boot (`auto_update_fw`) detects `one_fh8632.bin`, checks offset `+0x08` (`0x6B132E86 != 0x640FF534` factory timestamp, and `!= 0x6B132E83` / `0x6B132E84` / `0x6B132E85` so earlier v1.0–v1.0.2 units also auto-upgrade cleanly), erases & writes `0x000000–0x7DFFFF`, and automatically reboots.
 3. On reboot, U-Boot sees the matching timestamp (`version same!!!`) and boots directly into OpenIPC + Fuss-Cam even if the microSD card is still inserted. You can remove the card (or delete `one_fh8632.bin`) once booted.
 
 ### Step 3: Connect to Wi-Fi via Setup Hotspot (Zero UART)

@@ -204,7 +204,7 @@ def patch_onvifd(path: str) -> None:
 #define FIRMWARE   "cctv-sd v0.8\"""",
         """#ifdef FH8632_BOARD
 #define MODEL      "FH8632V2-OPENIPC"
-#define FIRMWARE   "openipc-fuss v1.0.2"
+#define FIRMWARE   "openipc-fuss v1.0.3"
 #ifndef main
 #define BOARD_PLATFORM "fh8632v2-openipc"
 #else
@@ -255,7 +255,29 @@ def patch_onvifd(path: str) -> None:
         "1080p stream metadata",
     )
 
-    # 3. PTZ travel spans + fh8632_stepper backend (preserves /tmp/stepper* for unit tests!)
+    # 3. PTZ travel spans, stock home/speed calibration defaults + fh8632_stepper backend
+    replace_exact(
+        path,
+        """static double home_pos[2];""",
+        """#ifdef FH8632_BOARD
+static double home_pos[2] = { FH8632_HOME_PAN_NORM, FH8632_HOME_TILT_NORM };
+#else
+static double home_pos[2];
+#endif""",
+        "FH8632V2 stock default home position (def_x=55%, def_y=10%)",
+    )
+
+    replace_exact(
+        path,
+        """#define CAL_US        1500                         /* step period of the vendor calibration, us */""",
+        """#ifdef FH8632_BOARD
+#define CAL_US        FH8632_PAN_CAL_US            /* stock hw_ver[47]='9': 1250 us/half-step (10 ms/cycle) */
+#else
+#define CAL_US        1500                         /* step period of the vendor calibration, us */
+#endif""",
+        "FH8632V2 stock calibration step period (1250 us)",
+    )
+
     replace_exact(
         path,
         """static struct axis g_pan = { DEV_PAN, &cfg_pan_invert, &cfg_pan_range, 4096, 0, 0, 0, 0 };

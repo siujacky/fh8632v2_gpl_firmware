@@ -36,7 +36,7 @@ Stock U-Boot strictly erases and writes **`0x000000 .. 0x7DFFFF` (`0x7E0000` = `
 
 | Partition | Flash Offset | Size (Hex) | Size (Dec) | Contents in `one_fh8632.bin` |
 |---|---|---|---|---|
-| `mtd0` `bootstrap` | `0x000000` | `0x010000` | `64 KiB` | Generic Fullhan `2BL*OABD` DDR bootstrap with ONLY `+0x08` UTC timestamp bumped from factory `0x640FF534` (`2023-03-14`) → `0x6B132E85` (`2026-12-04`) |
+| `mtd0` `bootstrap` | `0x000000` | `0x010000` | `64 KiB` | Generic Fullhan `2BL*OABD` DDR bootstrap with ONLY `+0x08` UTC timestamp bumped from factory `0x640FF534` (`2023-03-14`) → `0x6B132E86` (`2026-12-04`) |
 | `mtd1` `uboot-env` | `0x010000` | `0x010000` | `64 KiB` | Deterministic OpenIPC environment block with valid 4-byte LE `CRC32` over `0xFFFC` payload |
 | `mtd2` `uboot` | `0x020000` | `0x040000` | `256 KiB` | Untouched generic stock `U-Boot 2010.06` (`0xEA000013` reset vector) |
 | `mtd3` `kernel` | `0x060000` | `0x200000` | `2,048 KiB` | OpenIPC Linux `3.0.8` `uImage.fh8833v100` (`1,789,328` B; `300 KiB` free; `0xFF`-padded) |
@@ -56,7 +56,7 @@ Inspection of factory `mtd0_bootstrap.bin` confirms the 40-byte Fullhan SPI Boot
 |---|---|---|
 | `+0x00` | `0x2A4C4232` (`"2BL*"`) | Fullhan BootROM SPI flash table magic |
 | `+0x04` | `0x4442414F` (`"OABD"`) | Board/product signature |
-| `+0x08` | `0x640FF534` (factory) → **`0x6B132E85`** (v1.0.2; bumped from `0x6B132E83` / `0x6B132E84`) | 32-bit UTC build timestamp compared by `auto_update_fw` |
+| `+0x08` | `0x640FF534` (factory) → **`0x6B132E86`** (v1.0.3; bumped from `0x6B132E83`–`0x6B132E85`) | 32-bit UTC build timestamp compared by `auto_update_fw` |
 | `+0x0C` | `0x00000006` | Partition table entry count (`6`) |
 | `+0x10` | `0x00000001` | Version / flags |
 | `+0x14` | `0x000002C0` | End offset of image table |

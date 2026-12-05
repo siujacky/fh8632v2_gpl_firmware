@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
-# build_openipc_image.sh - Reproducible OpenIPC fh8833v100 + Fuss-Cam v1.0.2 firmware image builder
+# build_openipc_image.sh - Reproducible OpenIPC fh8833v100 + Fuss-Cam v1.0.3 firmware image builder
 # for Xiaoyi Fullhan FH8632V2 (MIS2008 MIPI + SSV6006C USB Wi-Fi + Pan PWM1/2/4/5 + Tilt GPIO46/41/34/17).
 #
 # Outputs (under $OUT_DIR):
@@ -218,9 +218,9 @@ PYEOF
   grep -q '^nobody:' "$R/etc/group"  || echo 'nobody:x:65534:' >> "$R/etc/group"
 
   # Stamp version banners
-  printf 'openipc-fh8632v2-fuss v1.0.2 (OpenIPC fh8833v100 Linux 3.0.8 + MIS2008 + SSV6006C + Fuss-Cam v0.10-fuss; 0 Xiaoyi binaries)\n' \
+  printf 'openipc-fh8632v2-fuss v1.0.3 (OpenIPC fh8833v100 Linux 3.0.8 + MIS2008 + SSV6006C + Fuss-Cam v0.10-fuss; 0 Xiaoyi binaries)\n' \
     > "$R/etc/sd-image-version"
-  printf 'openipc-fh8632v2-v1.0.2-fuss\n' > "$R/etc/fuss-fw-ver"
+  printf 'openipc-fh8632v2-v1.0.3-fuss\n' > "$R/etc/fuss-fw-ver"
   chmod 644 "$R/etc/sd-image-version" "$R/etc/fuss-fw-ver"
 
   # Harden permissions (no world-writable dirs except /tmp, /var/tmp; zero setuid/setgid)

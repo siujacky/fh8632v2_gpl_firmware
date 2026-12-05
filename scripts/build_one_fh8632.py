@@ -40,7 +40,7 @@ import tempfile
 import zlib
 
 FACTORY_UTC_TIMESTAMP = 0x640FF534  # 2023-03-14 04:16:52 UTC (factory mtd0_bootstrap.bin)
-DEFAULT_RELEASE_UTC   = 0x6B132E85  # 2026-12-04 21:20:05 UTC (OpenIPC + Fuss-Cam v1.0.2)
+DEFAULT_RELEASE_UTC   = 0x6B132E86  # 2026-12-04 21:20:06 UTC (OpenIPC + Fuss-Cam v1.0.3)
 
 MTD0_OFF, MTD0_LEN = 0x000000, 0x010000  #   64 KiB bootstrap
 MTD1_OFF, MTD1_LEN = 0x010000, 0x010000  #   64 KiB uboot-env

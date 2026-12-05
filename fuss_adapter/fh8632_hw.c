@@ -225,11 +225,12 @@ int fh8632_ircut_set(int night_mode) {
 #define STEP_US_MIN          500u
 #define STEP_US_MAX          20000u
 
-/* Hardware stall-prevention floors verified from stock pwmv2-fullhan.ko + dispatch */
-#define PAN_HW_STEP_US_MIN   1250u /* 8 * 1250 us = 10,000,000 ns (10 ms stock cycle) */
-#define PAN_HW_STEP_US_MAX   4000u /* 8 * 4000 us = 32,000,000 ns (fits 24-bit PWM CFG0) */
-#define TILT_HW_STEP_US_MIN  1150u /* stock dispatch 0x47e = 1150 us per half-step */
-#define TILT_HW_STEP_US_MAX  20000u
+/* Hardware stall-prevention floors verified from stock hw_ver + pwmv2-fullhan.ko + dispatch */
+#define PAN_HW_STEP_US_MIN       FH8632_PAN_CAL_US       /* 8 * 1250 us = 10,000,000 ns (10 ms stock cycle) */
+#define PAN_HW_STEP_US_MAX       4000u                   /* 8 * 4000 us = 32,000,000 ns (fits 24-bit PWM CFG0) */
+#define TILT_HW_STEP_US_UP_MIN   FH8632_TILT_UP_US_MIN   /* stock hw[57:60]*10 + 30 = 1180 us UP (vs gravity) */
+#define TILT_HW_STEP_US_DOWN_MIN FH8632_TILT_DOWN_US_MIN /* stock hw[57:60]*10 = 1150 us DOWN */
+#define TILT_HW_STEP_US_MAX      20000u
 
 struct stepper_axis {
     long pos;
@@ -564,7 +565,8 @@ static int tilt_start_worker(int64_t delta, unsigned period_us) {
 
     unsigned eff_us = period_us;
     if (!use_mock_hw()) {
-        if (eff_us < TILT_HW_STEP_US_MIN) eff_us = TILT_HW_STEP_US_MIN;
+        unsigned min_us = (delta > 0) ? TILT_HW_STEP_US_UP_MIN : TILT_HW_STEP_US_DOWN_MIN;
+        if (eff_us < min_us) eff_us = min_us;
         if (eff_us > TILT_HW_STEP_US_MAX) eff_us = TILT_HW_STEP_US_MAX;
     } else {
         int div = mock_speedup_div();
