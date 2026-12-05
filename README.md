@@ -108,6 +108,7 @@ Two zero-flash options are included so you can test new kernels and rootfs build
 | [`docs/LESSONS_LEARNED.md`](docs/LESSONS_LEARNED.md) | **13 deep-dive real-silicon lessons learned** (symptom → root cause → exact fix for every trap encountered) |
 | [`docs/ONE_FH8632_BIN_SPEC.md`](docs/ONE_FH8632_BIN_SPEC.md) | Byte-level specification of stock U-Boot `auto_update_fw` & `mtd1` CRC32 format |
 | [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md) | Stock Xiaoyi security audit + OpenIPC/Fuss-Cam v1.0 threat model & hardening checklist |
+| [`SECURITY.md`](SECURITY.md) | CERT/CC-aligned Coordinated Vulnerability Disclosure (CVD) policy & supported versions |
 | [`isp_fh8632v1/`](isp_fh8632v1/) | Clean-room `GPL-3.0-only` FH8632V2 ISP v1 engine (`libisp_fh8632v1.c`, `libmipi_fh8632v1.c`, `libispcore_stub.c`, `Makefile`) |
 | [`sensor_mis2008/`](sensor_mis2008/) | Clean-room `GPL-3.0-only` `MIS2008` `1080p@20` MIPI sensor driver (`mis2008_mipi.c`, `mis2008_mipi.h`, `mis2008_mipi_param.c`, `Makefile`) |
 | [`fuss_adapter/`](fuss_adapter/) | FH8632V2 PTZ/GPIO/PWM backend (`fh8632_hw.c`, `fh8632_ctl.c`, `test_fh8632_hw.c`), Fuss-Cam staging patcher (`apply_fh8632_patch.py`), and cross-builder (`build_fuss_fh8632.sh`) |
