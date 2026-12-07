@@ -15,9 +15,12 @@ LINUX_DIR="${LINUX_DIR:-$HOME/fh8632_openipc/linux}"
 SSV_DIR="${SSV_DIR:-$HOME/fh8632_openipc/ssv6006c_paolo_build}"
 STOCK_EXT="${STOCK_EXT:-$HOME/fh8632v2_ext}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [ -d "$SCRIPT_DIR/firmware" ]; then REPO_ROOT="$SCRIPT_DIR"; else REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"; fi
 WIN_ROOT="${WIN_ROOT:-$REPO_ROOT}"
-FUSS_REPO="${FUSS_REPO:-$HOME/cctv-1-fuss-cam}"
+if [ -z "${FUSS_REPO:-}" ]; then
+  if [ -d "$HOME/cctv-1-fuss-cam/webapp/on_camera" ]; then FUSS_REPO="$HOME/cctv-1-fuss-cam"
+  else FUSS_REPO="/mnt/c/cctv-1-fuss-cam"; fi
+fi
 OVERLAY="${OVERLAY:-$WIN_ROOT/rootfs_overlay}"
 BIN_DIR="${BIN_DIR:-$WIN_ROOT/out/bin}"
 OUT_DIR="${OUT_DIR:-$WIN_ROOT/out}"
@@ -195,6 +198,7 @@ PYEOF
 
   # 5. Install OpenIPC + FH8632V2 custom overlay scripts and configs (LF normalized)
   tr -d '\r' < "$OVERLAY/usr/bin/load_fullhan" > "$R/usr/bin/load_fullhan"; chmod 755 "$R/usr/bin/load_fullhan"
+  tr -d '\r' < "$OVERLAY/usr/sbin/cctv-factory-reset" > "$R/usr/sbin/cctv-factory-reset"; chmod 755 "$R/usr/sbin/cctv-factory-reset"
   tr -d '\r' < "$OVERLAY/etc/majestic.yaml" > "$R/etc/majestic.yaml"; chmod 644 "$R/etc/majestic.yaml"
   tr -d '\r' < "$OVERLAY/etc/modules" > "$R/etc/modules"; chmod 644 "$R/etc/modules"
   tr -d '\r' < "$OVERLAY/etc/sysctl.conf" > "$R/etc/sysctl.conf"; chmod 644 "$R/etc/sysctl.conf"
@@ -246,7 +250,7 @@ done < <(find "$R/lib/modules/3.0.8" -name '*.ko' -print0 | sort -z)
 echo "   PASS: all $KO_CNT kernel modules match vermagic '3.0.8 mod_unload ARMv6'"
 
 # Every init script and helper script must pass OpenIPC BusyBox ash -n and contain 0 CR bytes
-for shf in "$R/etc/init.d/"S* "$R/etc/udhcpc-lan.script" "$R/usr/bin/load_fullhan" "$R/init"; do
+for shf in "$R/etc/init.d/"S* "$R/etc/udhcpc-lan.script" "$R/usr/bin/load_fullhan" "$R/usr/sbin/cctv-factory-reset" "$R/init"; do
   [ -f "$shf" ] || continue
   if grep -q $'\r' "$shf"; then echo "ERROR: CRLF in $shf"; exit 1; fi
   qemu-arm-static -L "$R" "$R/bin/busybox" sh -n "$shf" || { echo "ERROR: ash syntax error in $shf"; exit 1; }

@@ -621,6 +621,12 @@ def patch_frontend_web(index_path: str) -> None:
     )
     replace_exact(
         index_path,
+        '<p><b>2. Choose Server &amp; Stream:</b> Keep <code>https://fuss-cam.us</code>, select <b>View 960×720</b> or <b>Detail HD (2304×1728)</b>, and enter a Cloud label.</p>',
+        '<p><b>2. Choose Server &amp; Stream:</b> Keep <code>https://fuss-cam.us</code>, select <b>SD 640×360</b> or <b>HD 1920×1080</b>, and enter a Cloud label.</p>',
+        "Fuss-Cam Cloud 3-step How-To stream labels",
+    )
+    replace_exact(
+        index_path,
         '<p class="foot">The name also works as <b id="name_local">name.local</b> and in the router’s device list (letters, digits and -). The label (up to 24 characters) shows at the bottom left of the video. Changing the label or the time zone restarts the video for about a minute.</p>',
         '<p class="foot">The name also works as <b id="name_local">name.local</b> and in the router’s device list (letters, digits and -).</p>',
         "clean camera settings footnote",

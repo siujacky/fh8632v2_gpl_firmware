@@ -6,7 +6,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SRC_REPO="${SRC_REPO:-$HOME/cctv-1-fuss-cam}"
+if [ -z "${SRC_REPO:-}" ]; then
+  if [ -d "$HOME/cctv-1-fuss-cam/webapp/on_camera" ]; then SRC_REPO="$HOME/cctv-1-fuss-cam"
+  else SRC_REPO="/mnt/c/cctv-1-fuss-cam"; fi
+fi
 ADAPTER="${ADAPTER:-$SCRIPT_DIR}"
 STAGE="${STAGE:-$HOME/fh8632_openipc/fuss_build}"
 OUT_WIN="${OUT_WIN:-$REPO_ROOT/out/bin}"

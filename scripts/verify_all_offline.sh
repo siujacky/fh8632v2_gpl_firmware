@@ -6,13 +6,16 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [ -d "$SCRIPT_DIR/out" ]; then REPO_ROOT="$SCRIPT_DIR"; else REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"; fi
 STAGE="${STAGE:-$HOME/fh8632_openipc/fuss_build}"
 NAT="$STAGE/native"
 WIN_ROOT="${WIN_ROOT:-$REPO_ROOT}"
 BIN_DIR="${BIN_DIR:-$WIN_ROOT/out/bin}"
 OUT_DIR="${OUT_DIR:-$WIN_ROOT/out}"
-FUSS_REPO="${FUSS_REPO:-$HOME/cctv-1-fuss-cam}"
+if [ -z "${FUSS_REPO:-}" ]; then
+  if [ -d "$HOME/cctv-1-fuss-cam/webapp/on_camera" ]; then FUSS_REPO="$HOME/cctv-1-fuss-cam"
+  else FUSS_REPO="/mnt/c/cctv-1-fuss-cam"; fi
+fi
 ROOTFS_DIR="${ROOTFS_DIR:-$HOME/fh8632_openipc/image_work/r1}"
 MIS2008_TEST="${MIS2008_TEST:-$HOME/fh8632_openipc/mis2008_build/test_mis2008_abi}"
 mkdir -p "$HOME/.cache"
@@ -200,7 +203,17 @@ try:
     assert "/api/snapshot.jpg</tt:Uri>" in snu, f"bad GetSnapshotUri: {snu}"
     print("  PASS E2E ONVIF GetStreamUri (/stream=0) + GetSnapshotUri (/api/snapshot.jpg)")
 
-    # 7. Swagger /docs and /openapi.json
+    # 7. Swagger /docs, /openapi.json, Web UI Fuss-Cam Password Guide & 403 /api/fusscam before password set
+    html_root = urllib.request.urlopen(f"{base}/", timeout=2).read().decode()
+    assert 'id="fc_pw_banner"' in html_root and "How to Use Fuss-Cam Cloud" in html_root and "SD 640×360" in html_root and "need_password" in html_root, "Fuss-Cam password banner/guide missing from FH8632V2 index.html"
+    try:
+        urllib.request.urlopen(f"{base}/api/fusscam", timeout=2).read()
+        raise AssertionError("Expected HTTP 403 on /api/fusscam before password set")
+    except urllib.error.HTTPError as e:
+        ebody = e.read().decode()
+        assert e.code == 403 and "password" in ebody.lower(), f"Bad /api/fusscam 403: {e.code} {ebody}"
+    print("  PASS E2E GET / (Fuss-Cam #fc_pw_banner + 3-step How-To) + GET /api/fusscam -> 403 password-required")
+
     oa = json.loads(urllib.request.urlopen(f"{base}/openapi.json", timeout=2).read())
     assert oa.get("openapi") == "3.0.3" and "/api/fusscam" in oa.get("paths", {})
     docs = urllib.request.urlopen(f"{base}/docs", timeout=2).read().decode()

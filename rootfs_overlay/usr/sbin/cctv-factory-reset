@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# cctv-factory-reset - Cleanly stop Fuss-Cam proxy and wipe persistent FH8632V2 settings.
+set -e
+if [ -x /etc/init.d/S99fusslink ]; then
+  /etc/init.d/S99fusslink stop >/dev/null 2>&1 || true
+fi
+rm -rf /mnt/persist/cctv /run/fusslink
+mkdir -p /mnt/persist/cctv
+sync
+exit 0
