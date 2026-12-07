@@ -119,3 +119,12 @@ Two zero-flash options are included so you can test new kernels and rootfs build
 | [`sd_init/`](sd_init/) | Zero-flash microSD RAM-boot initramfs helper (`sd_init.c`, `build_sd_initrd.sh`) |
 | [`scripts/`](scripts/) | Reproducible image builders (`build_openipc_image.sh`, `build_one_fh8632.py`, `rebuild_kernel_fh8852v100.sh`, `patch_isp_fh8632v1.py`, `verify_all_offline.sh`) |
 | [`LICENSE`](LICENSE), [`LICENSES/`](LICENSES/) & [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | Multi-license notice (`MIT`, `GPL-2.0-only`, `GPL-3.0-only`, `LGPL-2.1-only`, `BSD-3-Clause`, `Apache-2.0`), verbatim license texts, and complete upstream provenance |
+
+---
+
+## Unified CCTV System Framework (`UDCP v1`), Fuss-Cam 3-Step Onboarding & Factory Reset
+
+- **Unified Cloud Control (`UDCP v1`):** `S99fusslink` runs `cctv-fusslink --device-class camera --platform fh8632v2 --events-file /run/fusslink/events.jsonl` (disabled by default for air-gap privacy), advertising `device_caps` (`proto: "udcp/1"`) to **[`https://fuss-cam.us`](https://fuss-cam.us)** (Web PWA & `fuss-cam-mobile` Android/iOS) for remote **PTZ + Presets**, **White LED / Floodlight**, **IR Night Mode**, **Snapshot**, **Reboot**, **Factory Reset** (`confirm: "RESET"`), and live `cam_event` push.
+- **3-Step Password-First Fuss-Cam Onboarding:** `/api/fusscam` returns HTTP `403` until a local admin password is set under **System → Password**; the Web UI displays an explicit password banner (`#fc_pw_banner`) and 3-step guide customized for `SD 640×360` / `HD 1920×1080` streams.
+- **Factory Reset Helper (`rootfs_overlay/usr/sbin/cctv-factory-reset`):** Cleanly stops `/etc/init.d/S99fusslink`, scrubs `/mnt/persist/cctv` and `/run/fusslink`, runs `sync`, and supports `--delayed` reboot.
+- **Portable Offline Build & 8-Stage Verification:** `fuss_adapter/build_fuss_fh8632.sh`, `scripts/build_openipc_image.sh`, and `scripts/verify_all_offline.sh` auto-detect `REPO_ROOT` and `FUSS_REPO` (`/mnt/c/cctv-1-fuss-cam`) and pass all 8 offline ARMv6KZ QEMU + ASan verification stages with zero errors. See [`C:\cctv-framework`](file:///C:/cctv-framework/README.md) for the cross-device spec.

@@ -41,7 +41,9 @@ supervise() {
 		chown 65534:65534 "$RUNDIR" 2>/dev/null || true
 		chmod 700 "$RUNDIR"
 		( echo 800 > /proc/self/oom_score_adj 2>/dev/null || true
-		  exec nice -n 6 "$BIN" daemon --conf "$CONF" --status "$STATF" --pid "$PIDF" --rtsp 127.0.0.1:554 --uid 65534 ) 2>&1 | logger -t cctv-fusslink
+		  exec nice -n 6 "$BIN" daemon --conf "$CONF" --status "$STATF" --pid "$PIDF" \
+		    --rtsp 127.0.0.1:554 --ptz-port 80 --device-class camera --platform fh8632v2 \
+		    --events-file "$RUNDIR/events.jsonl" --uid 65534 ) 2>&1 | logger -t cctv-fusslink
 		sleep 3
 	done
 }

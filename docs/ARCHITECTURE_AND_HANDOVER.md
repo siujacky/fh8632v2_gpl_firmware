@@ -175,3 +175,9 @@ python3 scripts/build_one_fh8632.py build \
    - Re-flash `mtd3` (`0x60000`, `0x200000`) and `mtd4` (`0x260000`, `0x400000`) from SD via `fatload mmc 0 0xA1000000 ...` + `sf erase` + `sf write`.
 4. **Hardware SPI Clip Recovery (Last Resort — only if `mtd0` or `mtd2` is corrupted):**
    - Clamp an SOIC-8 clip onto the `XM25QH64C` chip with a 3.3 V CH341A / FT232H programmer (`flashrom -p ch341a_spi -w full_backup.bin`). Always keep your original 8 MiB factory dump (`mtd0..mtd7`) safe before experimenting with bootloaders.
+
+---
+
+## Unified CCTV System Framework (`UDCP v1`) & Factory Reset Handover
+- `rootfs_overlay/etc/init.d/S99fusslink` runs `cctv-fusslink --device-class camera --platform fh8632v2 --events-file /run/fusslink/events.jsonl` (disabled until password set + `enabled=1`), exposing PTZ, White LED/Floodlight, IR Night, Snapshot, Reboot, and Factory Reset (`confirm: "RESET"`) uniformly to `https://fuss-cam.us` and `fuss-cam-mobile` via `C:\cctv-framework` (`UDCP v1`).
+- `rootfs_overlay/usr/sbin/cctv-factory-reset` safely stops `S99fusslink`, scrubs `/mnt/persist/cctv` + `/run/fusslink`, runs `sync`, and supports `--delayed` reboot.
